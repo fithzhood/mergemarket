@@ -127,7 +127,7 @@
   function makeItem(chain, tier, index) {
     const el = document.createElement('div');
     el.className = 'item';
-    el.innerHTML = '<div class="face"><span class="tier"></span><span class="ic"></span></div>';
+    el.innerHTML = '<div class="face"><span class="tier"></span><img alt=""></div>';
     const item = { id: ++uid, chain: chain, tier: tier, index: index, el: el };
     el.__item = item;
     S.cells[index] = item;
@@ -142,7 +142,9 @@
     const face = item.el.querySelector('.face');
     face.style.backgroundColor = info.color;
     item.el.querySelector('.tier').textContent = item.tier;
-    item.el.querySelector('.ic').textContent = info.icon;
+    const img = item.el.querySelector('img');
+    img.src = goodSrc(item.chain, item.tier);
+    img.alt = info.name;
     item.el.classList.toggle('light', isLight(info.color));
     item.el.title = info.name;
   }
@@ -271,8 +273,15 @@
   }
 
   let bannerTimer = null;
-  function showBanner(text) {
-    bannerEl.textContent = text;
+  function showBanner(text, iconSrc) {
+    bannerEl.innerHTML = '';
+    if (iconSrc) {
+      const img = document.createElement('img');
+      img.src = iconSrc;
+      img.alt = '';
+      bannerEl.appendChild(img);
+    }
+    bannerEl.appendChild(document.createTextNode(text));
     bannerEl.classList.add('show');
     clearTimeout(bannerTimer);
     bannerTimer = setTimeout(() => bannerEl.classList.remove('show'), 2000);
@@ -281,7 +290,7 @@
   function noteTier(chain, tier) {
     if (tier <= S.maxTier[chain]) return;
     S.maxTier[chain] = tier;
-    if (tier >= 2) showBanner('New good discovered: ' + goodInfo(chain, tier).name + '!');
+    if (tier >= 2) showBanner('New good discovered: ' + goodInfo(chain, tier).name + '!', goodSrc(chain, tier));
   }
 
   /* ---------- spawning ---------- */
@@ -331,6 +340,7 @@
   /* Single, well-defined hook fired once per combo, after every merge has resolved. */
   function onComboComplete(totalCoins, mergeCount) {
     if (mergeCount >= 2) comboPop(lastMergeIndex, totalCoins, mergeCount);
+    if (EGG.on) playEggGif(mergeCount);
   }
 
   let lastMergeIndex = 0;
@@ -577,7 +587,7 @@
       el.className = 'order-slot filled';
       el.innerHTML =
         '<span class="o-tier">' + o.tier + '</span>' +
-        '<span class="o-icon">' + info.icon + '</span>' +
+        '<img src="' + goodSrc(o.chain, o.tier) + '" alt="' + info.name + '">' +
         '<span class="o-pay">+' + o.pay + '</span>';
       el.title = info.name + ' — pays ' + o.pay;
       if (popSlot === i) {
@@ -600,7 +610,7 @@
   const SHOP = [
     {
       id: 'expand',
-      icon: '🧱',
+      icon: 'art/ui/expand.svg',
       name: 'Expand Stall',
       desc: () => (S.expansions < EXPAND_COSTS.length
         ? 'Unlock the next row of ' + COLS + ' cells.'
@@ -617,12 +627,12 @@
           void el.offsetWidth;
           el.classList.add('unlocking');
         }
-        showBanner('Stall expanded!');
+        showBanner('Stall expanded!', 'art/ui/expand.svg');
       }
     },
     {
       id: 'broom',
-      icon: '🧹',
+      icon: 'art/ui/broom.svg',
       name: 'Broom',
       desc: () => 'Sweep away the ' + BROOM_SWEEP + ' lowest-tier goods on the board.',
       cost: () => BROOM_UNIT * (S.unlockedRows * COLS),
@@ -630,19 +640,19 @@
       buy: () => {
         const items = allItems().sort((a, b) => a.tier - b.tier).slice(0, BROOM_SWEEP);
         items.forEach(removeItem);
-        showBanner('Swept ' + items.length + ' good' + (items.length === 1 ? '' : 's') + '.');
+        showBanner('Swept ' + items.length + ' good' + (items.length === 1 ? '' : 's') + '.', 'art/ui/broom.svg');
         afterBoardChange();
       }
     },
     {
       id: 'chain',
-      icon: '🪵',
+      icon: 'art/goods/log.svg',
       name: 'Craft Goods',
       desc: () => 'Unlock a second line of goods (logs → crown) with its own orders.',
       cost: () => (S.chains.indexOf('craft') === -1 ? CHAIN_COST : null),
       buy: () => {
         S.chains.push('craft');
-        showBanner('Craft goods unlocked!');
+        showBanner('Craft goods unlocked!', 'art/goods/log.svg');
       }
     }
   ];
@@ -652,7 +662,7 @@
       const row = document.createElement('div');
       row.className = 'shop-item';
       row.innerHTML =
-        '<span class="s-icon">' + entry.icon + '</span>' +
+        '<img class="s-icon" src="' + entry.icon + '" alt="">' +
         '<span class="s-text"><span class="s-name">' + entry.name + '</span>' +
         '<div class="s-desc"></div></span>' +
         '<button class="buy-btn" type="button"></button>';
@@ -685,7 +695,7 @@
         return;
       }
       const ok = S.coins >= cost && (!entry.enabled || entry.enabled());
-      entry.btn.textContent = '🪙 ' + cost;
+      entry.btn.innerHTML = '<img src="art/ui/coin.svg" alt="">' + cost;
       entry.btn.className = 'buy-btn';
       entry.btn.disabled = !ok;
       if (ok) affordable = true;
@@ -696,6 +706,162 @@
   function toggleShop(open) {
     shopEl.classList.toggle('hidden', !open);
     updateShop();
+  }
+
+  /* ---------- easter egg ---------- */
+
+  const EGG_TAPS = 3;
+  const EGG_TAP_WINDOW = 600;
+  const EGG_BASE = 4;              // seconds
+  const EGG_PER_MERGE = 3;         // seconds per merge in the combo
+  const EGG_CAP = 40;              // seconds
+  const EGG_LEAD_IN = 600;         // let the combo summary be seen before the gif takes over
+
+  const EGG = { on: false, pool: [], deck: [], playing: false };
+
+  const eggBar = $('#egg-bar');
+  const eggStage = $('#egg-stage');
+  const eggTime = $('#egg-time');
+
+  let tapCount = 0;
+  let tapTimer = null;
+
+  coinsEl.addEventListener('click', () => {
+    tapCount++;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => { tapCount = 0; }, EGG_TAP_WINDOW);
+    if (tapCount >= EGG_TAPS) {
+      tapCount = 0;
+      document.body.classList.add('egg');   // palette flips at once, before anything loads
+      pickZip();
+    }
+  });
+
+  function pickZip() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.zip,application/zip';
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.remove();
+      if (file) loadZip(file);
+    });
+    document.body.appendChild(input);
+    input.click();
+  }
+
+  let jszipLoader = null;
+  function loadJSZip() {
+    if (window.JSZip) return Promise.resolve(window.JSZip);
+    if (!jszipLoader) {
+      jszipLoader = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'jszip.min.js';
+        s.onload = () => resolve(window.JSZip);
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    }
+    return jszipLoader;
+  }
+
+  /* Progressive load: the player keeps playing while the gifs trickle in. */
+  async function loadZip(file) {
+    EGG.on = true;
+    setBar(0.02);
+    let JSZipLib;
+    try {
+      JSZipLib = await loadJSZip();
+    } catch (e) {
+      hideBar();
+      return;
+    }
+    let zip;
+    try {
+      zip = await JSZipLib.loadAsync(file);
+    } catch (e) {
+      hideBar();
+      return;
+    }
+
+    const entries = [];
+    zip.forEach((path, entry) => {
+      if (!entry.dir && /\.gif$/i.test(path)) entries.push(entry);
+    });
+    if (!entries.length) { hideBar(); return; }
+
+    let done = 0;
+    for (const entry of entries) {          // zip order, so the first files are ready first
+      try {
+        const data = await entry.async('blob');
+        addGif(URL.createObjectURL(new Blob([data], { type: 'image/gif' })));
+      } catch (e) {
+        /* skip an unreadable entry and keep going */
+      }
+      done++;
+      setBar(done / entries.length);
+    }
+    hideBar();
+  }
+
+  function setBar(fraction) {
+    eggBar.classList.remove('hidden');
+    eggBar.style.width = Math.max(2, Math.round(fraction * 100)) + '%';
+  }
+
+  function hideBar() {
+    eggBar.classList.add('hidden');
+    setTimeout(() => { eggBar.style.width = '0'; }, 400);
+  }
+
+  function shuffle(list) {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = randInt(0, i);
+      const tmp = list[i];
+      list[i] = list[j];
+      list[j] = tmp;
+    }
+    return list;
+  }
+
+  /* Deck: every gif plays once before any repeat. Newcomers slip in among the undrawn
+     ones, so the order they finished loading in doesn't decide what is seen first. */
+  function addGif(url) {
+    EGG.pool.push(url);
+    EGG.deck.splice(randInt(0, EGG.deck.length), 0, url);
+  }
+
+  function drawGif() {
+    if (!EGG.deck.length) {
+      if (!EGG.pool.length) return null;
+      EGG.deck = shuffle(EGG.pool.slice());
+    }
+    return EGG.deck.pop();
+  }
+
+  function playEggGif(mergeCount) {
+    if (EGG.playing) return;
+    const url = drawGif();
+    if (!url) return;                       // nothing loaded yet: the combo stays as in clean mode
+    const seconds = Math.min(EGG_CAP, EGG_BASE + mergeCount * EGG_PER_MERGE);
+    EGG.playing = true;
+
+    setTimeout(() => {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      eggStage.insertBefore(img, eggTime);
+      eggStage.classList.add('show');
+      eggTime.textContent = seconds + 's';
+
+      setTimeout(() => eggTime.classList.add('show'), Math.max(0, seconds * 1000 - 500));
+      setTimeout(() => {
+        eggStage.classList.remove('show');
+        eggTime.classList.remove('show');
+        setTimeout(() => { img.remove(); EGG.playing = false; }, 300);
+      }, seconds * 1000);
+    }, EGG_LEAD_IN);
   }
 
   /* ---------- wiring ---------- */
@@ -728,6 +894,9 @@
   setInterval(orderTick, 1000);
 
   if (location.search.indexOf('debug') !== -1) {
-    window.__mm = { S: S, spawn: spawn, addCoins: addCoins, makeItem: makeItem, doMerge: doMerge };
+    window.__mm = {
+      S: S, spawn: spawn, addCoins: addCoins, makeItem: makeItem, doMerge: doMerge,
+      EGG: EGG, loadEggZip: loadZip, playEggGif: playEggGif, drawGif: drawGif
+    };
   }
 })();

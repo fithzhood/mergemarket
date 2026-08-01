@@ -7,13 +7,14 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta name="theme-color" content="#8a5a2b">
   <title>Merge Market</title>
-  <link rel="stylesheet" href="mergemarket.css?v=1">
+  <link rel="icon" href="art/goods/bread.svg">
+  <link rel="stylesheet" href="mergemarket.css?v=2">
 </head>
 <body>
 
   <header id="topbar">
     <div id="coins" title="Coins">
-      <span class="coin-icon">🪙</span><span id="coin-value">0</span>
+      <img src="art/ui/coin.svg" alt="coins"><span id="coin-value">0</span>
     </div>
     <div id="orders">
       <div class="order-slot" data-slot="0"></div>
@@ -36,7 +37,9 @@
       <span id="spawn-fill"></span>
       <span id="spawn-label">New Good</span>
     </button>
-    <button id="shop-btn" type="button" title="Shop">🛒</button>
+    <button id="shop-btn" type="button" title="Shop">
+      <img src="art/ui/cart.svg" alt="shop">
+    </button>
   </footer>
 
   <div id="shop" class="hidden">
@@ -46,12 +49,16 @@
         <button id="shop-close" type="button">✕</button>
       </div>
       <div id="shop-list"></div>
+      <p id="credits">Art: Twemoji (CC-BY 4.0) · Kenney UI Pack Adventure (CC0)</p>
     </div>
   </div>
 
   <div id="drag-layer"></div>
 
-  <script src="mergemarket-data.js?v=1"></script>
-  <script src="mergemarket.js?v=1"></script>
+  <div id="egg-bar" class="hidden"></div>
+  <div id="egg-stage"><span id="egg-time"></span></div>
+
+  <script src="mergemarket-data.js?v=2"></script>
+  <script src="mergemarket.js?v=2"></script>
 </body>
 </html>
