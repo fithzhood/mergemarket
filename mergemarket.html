@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#8a5a2b">
   <title>Merge Market</title>
   <link rel="icon" href="art/goods/bread.svg">
-  <link rel="stylesheet" href="mergemarket.css?v=2">
+  <link rel="stylesheet" href="mergemarket.css?v=3">
 </head>
 <body>
 
@@ -33,9 +33,14 @@
   </main>
 
   <footer id="bottombar">
-    <button id="spawn-btn" type="button">
-      <span id="spawn-fill"></span>
-      <span id="spawn-label">New Good</span>
+    <button id="crate-btn" type="button">
+      <span id="crate-fill"></span>
+      <span id="crate-face"><img id="crate-img" alt=""></span>
+      <span id="crate-label">Restocking…</span>
+    </button>
+    <button id="reel-btn" type="button" title="Watch the reel" hidden>
+      <img src="art/ui/reel.svg" alt="reel">
+      <span id="reel-label">0s</span>
     </button>
     <button id="shop-btn" type="button" title="Shop">
       <img src="art/ui/cart.svg" alt="shop">
@@ -58,7 +63,7 @@
   <div id="egg-bar" class="hidden"></div>
   <div id="egg-stage"><span id="egg-time"></span></div>
 
-  <script src="mergemarket-data.js?v=2"></script>
-  <script src="mergemarket.js?v=2"></script>
+  <script src="mergemarket-data.js?v=3"></script>
+  <script src="mergemarket.js?v=3"></script>
 </body>
 </html>

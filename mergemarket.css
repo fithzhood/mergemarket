@@ -156,6 +156,24 @@ body.egg .order-slot.filled {
 
 .order-slot img { width: 22px; height: 22px; }
 .order-slot .o-pay { font-size: 9px; font-weight: 700; color: #a5761f; }
+
+.order-slot .o-qty {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 22px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #b8452a;
+  color: #fff2dd;
+  font-size: 10px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.order-slot.bundle { box-shadow: 0 0 0 2px rgba(184, 69, 42, .55); }
 body.egg .order-slot .o-pay { color: var(--accent); }
 
 .order-slot .o-tier {
@@ -249,6 +267,7 @@ body.egg #board {
 
 .cell.drop-ok { box-shadow: inset 0 0 0 3px var(--glow), 0 0 10px var(--glow); }
 .cell.drop-merge { background: #ffe6ab; box-shadow: inset 0 0 0 3px #ff9f2e, 0 0 14px #ffa62e; }
+.cell.drop-seal { box-shadow: inset 0 0 0 3px #ff5b6e, 0 0 16px #ff5b6e; }
 
 /* ---------- items ---------- */
 
@@ -302,6 +321,13 @@ body.egg #board {
 
 .item.light .tier { background: rgba(255, 255, 255, .82); color: #3d2a12; }
 
+.item.seal .face {
+  background-image: radial-gradient(circle at 32% 26%, rgba(255, 255, 255, .6), rgba(255, 255, 255, 0) 62%),
+                    repeating-conic-gradient(from 0deg, rgba(255, 220, 140, .35) 0deg 12deg, rgba(0, 0, 0, 0) 12deg 24deg);
+  box-shadow: 0 2px 4px rgba(70, 45, 20, .35), inset 0 -3px 0 rgba(0, 0, 0, .18), 0 0 10px rgba(255, 130, 90, .55);
+}
+.item.seal .tier { background: #ffe08a; color: #7a1420; }
+
 .item.dragging {
   position: fixed;
   transition: none;
@@ -342,6 +368,12 @@ body.egg #board {
   white-space: nowrap;
   animation: floatUp .85s ease forwards;
 }
+.coin-pop .mult {
+  margin-left: 4px;
+  color: #ffd166;
+  font-size: 13px;
+}
+
 @keyframes floatUp {
   0% { opacity: 0; transform: translate(-50%, -50%) scale(.8); }
   25% { opacity: 1; transform: translate(-50%, -110%) scale(1); }
@@ -409,48 +441,105 @@ body.egg #board {
   z-index: 5;
 }
 
-#spawn-btn {
+/* the crate: it holds the next good, and you drag it out of here */
+#crate-btn {
   position: relative;
   flex: 1;
-  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  padding: 0 12px 0 6px;
   border: 3px solid var(--btn-edge);
   border-radius: 14px;
   background: linear-gradient(180deg, var(--btn-1), var(--btn-2));
   color: var(--btn-text);
   font-family: inherit;
-  font-size: 17px;
+  font-size: 14px;
   font-weight: 800;
+  text-align: left;
   overflow: hidden;
-  cursor: pointer;
+  touch-action: none;
+  cursor: grab;
   box-shadow: 0 3px 0 var(--btn-shadow);
 }
-#spawn-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--btn-shadow); }
-#spawn-btn:disabled {
+#crate-btn.has-good:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--btn-shadow); }
+#crate-btn:disabled {
   background: linear-gradient(180deg, #cbb89c, #a89478);
   border-color: #7a6952;
   box-shadow: 0 3px 0 #7a6952;
   color: #6b5c45;
-  font-size: 14px;
   cursor: default;
 }
-body.egg #spawn-btn:disabled {
+body.egg #crate-btn:disabled {
   background: linear-gradient(180deg, #4b2b41, #35192f);
   border-color: #24101f;
   box-shadow: 0 3px 0 #24101f;
   color: #a98ba0;
 }
 
-#spawn-label { position: relative; z-index: 1; }
+#crate-face {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--crate-color, transparent);
+  background-image: radial-gradient(circle at 32% 26%, rgba(255, 255, 255, .5), rgba(255, 255, 255, 0) 62%);
+  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .18);
+  transition: background-color .2s ease;
+}
+#crate-btn.has-good #crate-face { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .25), 0 2px 4px rgba(60, 40, 20, .3); }
+#crate-btn.is-seal #crate-face { animation: sealGlow 1.6s ease-in-out infinite; }
+@keyframes sealGlow {
+  50% { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .25), 0 0 12px 2px #ffca4a; }
+}
+#crate-img { width: 30px; height: 30px; }
+#crate-label { position: relative; z-index: 1; line-height: 1.15; }
 
-#spawn-fill {
+#crate-fill {
   position: absolute;
   inset: 0;
-  background: rgba(255, 255, 255, .38);
+  background: rgba(255, 255, 255, .32);
   transform-origin: left center;
   transform: scaleX(0);
 }
-#spawn-btn.cooling #spawn-fill { animation: cooldown var(--cd, 1.5s) linear forwards; }
+#crate-btn.cooling #crate-fill { animation: cooldown var(--cd, 1.5s) linear forwards; }
 @keyframes cooldown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+#reel-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 56px;
+  height: 56px;
+  border: 3px solid var(--btn-edge);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #7b2f4d, #45152e);
+  color: #ffd9a8;
+  font-family: inherit;
+  font-weight: 800;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 3px 0 var(--btn-shadow);
+}
+#reel-btn[hidden] { display: none; }   /* the display:flex above would beat the UA [hidden] rule */
+#reel-btn img { width: 22px; height: 22px; }
+#reel-btn:disabled { opacity: .5; cursor: default; }
+#reel-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 var(--btn-shadow); }
+#reel-btn.earned:not(:disabled) { animation: reelEarned .5s ease; }
+@keyframes reelEarned {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.16); box-shadow: 0 3px 0 var(--btn-shadow), 0 0 14px #ff9d4a; }
+  100% { transform: scale(1); }
+}
+#reel-btn.full { box-shadow: 0 3px 0 var(--btn-shadow), 0 0 12px #ff9d4a; }
 
 #shop-btn {
   display: flex;
@@ -638,7 +727,7 @@ body.capacitor #topbar { padding-top: calc(max(env(safe-area-inset-top, 0px), 24
   #topbar, #bottombar { justify-content: center; }
   #coins { margin-right: auto; }
   #orders { flex: 0 0 auto; }
-  #spawn-btn { flex: 0 1 380px; }
+  #crate-btn { flex: 0 1 380px; }
 }
 
 /* narrow phones */
