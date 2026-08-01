@@ -1,7 +1,7 @@
 /* Merge Market — vanilla JS.
-   The stall holds goods on a grid. Drag one onto an identical neighbour to merge it into
-   the next tier; the merge cascades, and the whole chain from a single move is a "combo".
-   Goods come out of the crate at the bottom: drag them where you want them. */
+   Goods sit on a grid and move like chess pieces: tap one, the cells it can reach light up,
+   tap a cell to move there. Landing on an identical good merges it into the next tier, and
+   the new good keeps travelling to whatever it can reach — that chain is the combo. */
 
 (function () {
   'use strict';
@@ -17,25 +17,26 @@
   const EXPAND_COSTS = [200, 500, 1000, 2000];
   const FINER_COSTS = [800, 1800, 4000, 9000, 20000];
   const FASTER_COSTS = [600, 1500, 3500];
-  const BROOM_UNIT = 8;               // broom cost = 8 coins per unlocked cell
-  const BROOM_SWEEP = 3;              // goods removed per broom use
+  const BROOM_UNIT = 8;
+  const BROOM_SWEEP = 3;
   const CHAIN_COST = 1200;
 
   const COMBO_CAP = 5;                // the combo multiplier stops growing here
-  const SEAL_CHANCE = 0.06;           // chance the crate restocks a Merchant's Seal
-  const SEAL_FROM_TIER = 3;           // ...but only once the player has reached tier 3
+  const SLOT_MULT = [5, 3, 2];        // leftmost pays ×5, rightmost ×2
+  const SEAL_CHANCE = 0.06;
+  const SEAL_FROM_TIER = 3;
   const SEAL_COLOR = '#b8323f';
 
   const ORDER_MIN = 20000;
   const ORDER_MAX = 30000;
   const FIRST_ORDER = 8000;
-  const ORDER_RANGE = 3;              // orders ask within the top N tiers reached
-  const BUNDLE_FROM_TIER = 3;         // bundles (qty > 1) only once tier 3 is reached
+  const ORDER_RANGE = 3;
+  const BUNDLE_FROM_TIER = 3;
 
-  const MERGE_STEP = 150;             // slide animation length
-  const CASCADE_GAP = 110;            // pause between cascaded merges
-  const CASCADE_MAX = 40;             // safety net, never hit in normal play
-  const SAVE_KEY = 'mergemarket-save-v2';
+  const MOVE_STEP = 170;              // travel animation
+  const CASCADE_GAP = 130;
+  const CASCADE_MAX = 40;
+  const SAVE_KEY = 'mergemarket-save-v3';
 
   /* ---------- state ---------- */
 
@@ -43,14 +44,18 @@
     cells: new Array(CELLS).fill(null),
     unlockedRows: START_ROWS,
     coins: 0,
+    spent: 0,                         // everything ever paid to the shop — drives N in gif mode
     expansions: 0,
     chains: ['harvest'],
     maxTier: { harvest: 0, craft: 0 },
     orders: [null, null, null],
+    slots: [null, null, null],        // multiplier queue: 0 = leftmost (×5)
     nextOrderAt: 0,
-    crate: null,                      // { chain, tier } | { seal: true } | null while restocking
+    crate: null,
     finerLevel: 0,
     fasterLevel: 0,
+    selected: null,
+    reach: { moves: [], merges: [] },
     busy: false,
     cooling: false
   };
@@ -63,8 +68,10 @@
   const itemsEl = $('#items');
   const fxEl = $('#fx');
   const bannerEl = $('#banner');
+  const hintEl = $('#hint');
   const coinsEl = $('#coins');
   const coinValueEl = $('#coin-value');
+  const slotsEl = $('#slots');
   const ordersEl = $('#orders');
   const crateBtn = $('#crate-btn');
   const crateImg = $('#crate-img');
@@ -72,12 +79,9 @@
   const shopBtn = $('#shop-btn');
   const shopEl = $('#shop');
   const shopListEl = $('#shop-list');
-  const dragLayer = $('#drag-layer');
   const stageEl = $('#stage');
   const cellEls = [];
 
-  /* The board is sized in px from the space the stage really has, so the status bar,
-     the safe areas and the Android nav bar can never push it out of view. */
   function sizeBoard() {
     const r = stageEl.getBoundingClientRect();
     const w = r.width - 16;
@@ -96,24 +100,97 @@
   const colOf = (i) => i % COLS;
   const isUnlocked = (i) => rowOf(i) < S.unlockedRows;
   const restockMs = () => RESTOCK_MS[Math.min(S.fasterLevel, RESTOCK_MS.length - 1)];
-  const topTier = () => Math.max(S.maxTier.harvest, S.maxTier.craft);
+  const crateTier = () => Math.min(MAX_TIER - 1, 1 + S.finerLevel);
 
-  function neighbours(i) {
-    const out = [];
-    const r = rowOf(i), c = colOf(i);
-    if (r > 0) out.push(i - COLS);
-    if (r < ROWS - 1) out.push(i + COLS);
-    if (c > 0) out.push(i - 1);
-    if (c < COLS - 1) out.push(i + 1);
-    return out.filter(isUnlocked);
+  function offset(index, dr, dc) {
+    const r = rowOf(index) + dr;
+    const c = colOf(index) + dc;
+    if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return -1;
+    return r * COLS + c;
   }
-
-  const areAdjacent = (a, b) => neighbours(a).indexOf(b) !== -1;
 
   function isLight(hex) {
     const n = parseInt(hex.slice(1), 16);
     const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
     return (0.299 * r + 0.587 * g + 0.114 * b) > 165;
+  }
+
+  /* ---------- movement ----------
+     `cellAt` can be swapped for a hypothetical board, which is how the cascade looks
+     one step ahead before deciding where to travel. */
+
+  const boardCell = (i) => S.cells[i];
+
+  function reachable(item, cellAt) {
+    cellAt = cellAt || boardCell;
+    const moves = [];
+    const merges = [];
+
+    if (item.seal) {                              // a seal steps one cell, but reaches any good
+      for (let k = 0; k < ALL8.length; k++) {
+        const t = offset(item.index, ALL8[k][0], ALL8[k][1]);
+        if (t >= 0 && isUnlocked(t) && !cellAt(t)) moves.push(t);
+      }
+      for (let i = 0; i < CELLS; i++) {
+        const o = cellAt(i);
+        if (o && !o.seal && o.tier < MAX_TIER) merges.push(i);
+      }
+      return { moves: moves, merges: merges };
+    }
+
+    const rule = moveOf(item.tier);
+    const canMerge = item.tier < MAX_TIER;
+
+    if (rule.slides) {
+      for (let d = 0; d < rule.slides.length; d++) {
+        const dr = rule.slides[d][0], dc = rule.slides[d][1];
+        for (let step = 1; step <= rule.range; step++) {
+          const t = offset(item.index, dr * step, dc * step);
+          if (t < 0 || !isUnlocked(t)) break;
+          const o = cellAt(t);
+          if (!o) { moves.push(t); continue; }
+          if (canMerge && !o.seal && o.chain === item.chain && o.tier === item.tier) merges.push(t);
+          break;                                   // anything in the way stops the slide
+        }
+      }
+    }
+    if (rule.jumps) {
+      for (let d = 0; d < rule.jumps.length; d++) {
+        const t = offset(item.index, rule.jumps[d][0], rule.jumps[d][1]);
+        if (t < 0 || !isUnlocked(t)) continue;
+        const o = cellAt(t);
+        if (!o) { moves.push(t); continue; }
+        if (canMerge && !o.seal && o.chain === item.chain && o.tier === item.tier) merges.push(t);
+      }
+    }
+    return { moves: moves, merges: merges };
+  }
+
+  /* Which reachable twin should the new good travel to? The one that leaves it able to
+     keep going, so a well-built board pays a long chain instead of a single hop. */
+  function pickCascadeTarget(mover) {
+    const targets = reachable(mover).merges;
+    if (!targets.length) return -1;
+    if (targets.length === 1) return targets[0];
+    let best = targets[0];
+    let bestScore = -1;
+    for (let k = 0; k < targets.length; k++) {
+      const t = targets[k];
+      const ghost = { chain: mover.chain, tier: mover.tier + 1, index: t, seal: false };
+      const cellAt = (i) => (i === mover.index ? null : i === t ? ghost : S.cells[i]);
+      const score = reachable(ghost, cellAt).merges.length;
+      if (score > bestScore) { bestScore = score; best = t; }
+    }
+    return best;
+  }
+
+  function hasLegalMerge() {
+    for (let i = 0; i < CELLS; i++) {
+      const it = S.cells[i];
+      if (!it) continue;
+      if (reachable(it).merges.length) return true;
+    }
+    return false;
   }
 
   /* ---------- board setup ---------- */
@@ -131,9 +208,7 @@
   }
 
   function paintLocks() {
-    for (let i = 0; i < CELLS; i++) {
-      cellEls[i].classList.toggle('locked', !isUnlocked(i));
-    }
+    for (let i = 0; i < CELLS; i++) cellEls[i].classList.toggle('locked', !isUnlocked(i));
   }
 
   /* ---------- items ---------- */
@@ -163,7 +238,7 @@
       img.alt = "Merchant's Seal";
       item.el.classList.remove('light');
       item.el.classList.add('seal');
-      item.el.title = "Merchant's Seal — drop it on any good to raise it one tier";
+      item.el.title = "Merchant's Seal — spend it on any good to raise it one tier";
       return;
     }
     const info = goodInfo(item.chain, item.tier);
@@ -172,7 +247,7 @@
     img.src = goodSrc(item.chain, item.tier);
     img.alt = info.name;
     item.el.classList.toggle('light', isLight(info.color));
-    item.el.title = info.name;
+    item.el.title = info.name + ' — ' + moveOf(item.tier).label;
   }
 
   function placeItem(item) {
@@ -196,19 +271,10 @@
   const goods = () => allItems().filter((it) => !it.seal);
   const upgradable = () => goods().filter((it) => it.tier < MAX_TIER);
 
-  function hasLegalMerge() {
-    // a seal anywhere on the board can always be spent on any good below the top tier
-    if (allItems().some((it) => it.seal) && upgradable().length) return true;
-    for (let i = 0; i < CELLS; i++) {
-      const a = S.cells[i];
-      if (!a || a.seal || a.tier >= MAX_TIER) continue;
-      const ns = neighbours(i);
-      for (let k = 0; k < ns.length; k++) {
-        const b = S.cells[ns[k]];
-        if (b && !b.seal && b.chain === a.chain && b.tier === a.tier) return true;
-      }
-    }
-    return false;
+  function topBoardTier() {
+    let top = 0;
+    goods().forEach((it) => { if (it.tier > top) top = it.tier; });
+    return top;
   }
 
   /* ---------- saving ---------- */
@@ -221,10 +287,12 @@
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
         coins: S.coins,
+        spent: S.spent,
         expansions: S.expansions,
         chains: S.chains,
         maxTier: S.maxTier,
         orders: S.orders,
+        slots: S.slots,
         crate: S.crate,
         finerLevel: S.finerLevel,
         fasterLevel: S.fasterLevel,
@@ -241,6 +309,7 @@
     if (!data || !Array.isArray(data.cells) || data.cells.length !== CELLS) return;
 
     S.coins = Math.max(0, data.coins | 0);
+    S.spent = Math.max(0, data.spent | 0);
     S.expansions = Math.min(EXPAND_COSTS.length, Math.max(0, data.expansions | 0));
     S.unlockedRows = Math.min(ROWS, START_ROWS + S.expansions);
     S.finerLevel = Math.min(FINER_COSTS.length, Math.max(0, data.finerLevel | 0));
@@ -259,6 +328,12 @@
         if (!o || !CHAINS[o.chain] || !(o.tier >= 1 && o.tier <= MAX_TIER)) return null;
         const qty = Math.min(3, Math.max(1, o.qty | 0 || 1));
         return { chain: o.chain, tier: o.tier, qty: qty, filled: Math.min(qty - 1, Math.max(0, o.filled | 0)), pay: orderPay(o.tier, qty) };
+      });
+    }
+    if (Array.isArray(data.slots)) {
+      S.slots = S.slots.map((_, i) => {
+        const s = data.slots[i];
+        return (s && CHAINS[s.chain] && s.tier >= 1 && s.tier <= MAX_TIER) ? { chain: s.chain, tier: s.tier } : null;
       });
     }
     if (data.crate && (data.crate.seal || (CHAINS[data.crate.chain] && data.crate.tier >= 1))) {
@@ -289,10 +364,9 @@
     updateShop();
   }
 
-  function fxAt(index, className, text, life) {
+  function fxAt(index, className, life) {
     const el = document.createElement('div');
     el.className = className;
-    el.textContent = text;
     el.style.left = ((colOf(index) + 0.5) * 100 / COLS) + '%';
     el.style.top = ((rowOf(index) + 0.5) * 100 / ROWS) + '%';
     fxEl.appendChild(el);
@@ -300,18 +374,26 @@
     return el;
   }
 
-  function coinPop(index, amount, multiplier) {
-    const el = fxAt(index, 'coin-pop', '+' + amount, 900);
-    if (multiplier > 1) {
+  function coinPop(index, amount, comboMult, slotMult) {
+    const el = fxAt(index, 'coin-pop', 950);
+    el.textContent = '+' + amount;
+    if (comboMult > 1) {
       const m = document.createElement('span');
       m.className = 'mult';
-      m.textContent = '×' + multiplier;
+      m.textContent = '×' + comboMult;
+      el.appendChild(m);
+    }
+    if (slotMult > 1) {
+      const m = document.createElement('span');
+      m.className = 'slot-mult';
+      m.textContent = '×' + slotMult;
       el.appendChild(m);
     }
   }
 
   function comboPop(index, total, count) {
-    fxAt(index, 'combo-pop', 'Combo ×' + count + '  +' + total, 1150);
+    const el = fxAt(index, 'combo-pop', 1150);
+    el.textContent = 'Combo ×' + count + '  +' + total;
   }
 
   let bannerTimer = null;
@@ -329,24 +411,87 @@
     bannerTimer = setTimeout(() => bannerEl.classList.remove('show'), 2000);
   }
 
+  /* returns true when this tier had never been reached before */
   function noteTier(chain, tier) {
-    if (tier <= S.maxTier[chain]) return;
+    if (tier <= S.maxTier[chain]) return false;
     S.maxTier[chain] = tier;
     if (tier >= 2) showBanner('New good discovered: ' + goodInfo(chain, tier).name + '!', goodSrc(chain, tier));
+    return tier >= 2;
   }
 
-  /* ---------- the crate ----------
-     The crate holds the next good. Drag it out where you want it (or tap to drop it
-     anywhere), then it restocks. Placement is the player's main decision. */
+  /* ---------- multiplier queue ----------
+     Three goods the market is paying extra for right now. Every move the queue shifts left:
+     the ×5 expires, the others get more valuable, a new one lands on the right. */
+
+  function newSlotEntry() {
+    const chain = S.chains[randInt(0, S.chains.length - 1)];
+    const min = Math.min(MAX_TIER, crateTier() + 1);
+    const max = Math.min(MAX_TIER, Math.max(min, topBoardTier() + 1));
+    return { chain: chain, tier: randInt(min, max) };
+  }
+
+  function fillSlots() {
+    for (let i = 0; i < S.slots.length; i++) if (!S.slots[i]) S.slots[i] = newSlotEntry();
+    renderSlots();
+  }
+
+  function cycleSlots() {
+    S.slots.shift();
+    S.slots.push(newSlotEntry());
+    renderSlots(S.slots.length - 1);
+    persist();
+  }
+
+  function renderSlots(enterIndex) {
+    for (let i = 0; i < S.slots.length; i++) {
+      const el = slotsEl.children[i];
+      const s = S.slots[i];
+      if (!s) { el.innerHTML = '<span class="m-mult">×' + SLOT_MULT[i] + '</span>'; continue; }
+      const info = goodInfo(s.chain, s.tier);
+      el.innerHTML =
+        '<span class="m-tier">' + s.tier + '</span>' +
+        '<img src="' + goodSrc(s.chain, s.tier) + '" alt="' + info.name + '">' +
+        '<span class="m-mult">×' + SLOT_MULT[i] + '</span>';
+      el.title = 'Make a ' + info.name + ' now and the coins are multiplied by ' + SLOT_MULT[i];
+      if (enterIndex === i) {
+        el.classList.remove('enter');
+        void el.offsetWidth;
+        el.classList.add('enter');
+      }
+    }
+  }
+
+  function slotMultiplier(chain, tier) {
+    let best = 1;
+    for (let i = 0; i < S.slots.length; i++) {
+      const s = S.slots[i];
+      if (s && s.chain === chain && s.tier === tier && SLOT_MULT[i] > best) best = SLOT_MULT[i];
+    }
+    return best;
+  }
+
+  function flashSlots(chain, tier) {
+    for (let i = 0; i < S.slots.length; i++) {
+      const s = S.slots[i];
+      if (s && s.chain === chain && s.tier === tier) {
+        const el = slotsEl.children[i];
+        el.classList.remove('hit');
+        void el.offsetWidth;
+        el.classList.add('hit');
+      }
+    }
+  }
+
+  /* ---------- the crate ---------- */
 
   function restockCrate() {
     if (S.crate) return;
     const stuck = !emptyCells().length && !hasLegalMerge();
-    if (stuck || (topTier() >= SEAL_FROM_TIER && Math.random() < SEAL_CHANCE)) {
-      S.crate = { seal: true };       // guaranteed when the board has nothing left to do
+    if (stuck || (Math.max(S.maxTier.harvest, S.maxTier.craft) >= SEAL_FROM_TIER && Math.random() < SEAL_CHANCE)) {
+      S.crate = { seal: true };
     } else {
       const chain = S.chains[randInt(0, S.chains.length - 1)];
-      S.crate = { chain: chain, tier: Math.min(MAX_TIER - 1, 1 + S.finerLevel) };
+      S.crate = { chain: chain, tier: crateTier() };
     }
     renderCrate();
     persist();
@@ -377,24 +522,20 @@
       return;
     }
     if (S.crate.seal) {
-      crateBtn.disabled = !upgradable().length;
-      crateLabel.textContent = upgradable().length
-        ? "Seal — drop it on any good"
-        : 'Nothing to seal yet';
+      const canPlace = emptyCells().length || upgradable().length;
+      crateBtn.disabled = !canPlace;
+      crateLabel.textContent = emptyCells().length ? 'Seal — tap to unload' : 'Seal — tap to spend it';
       return;
     }
     if (!emptyCells().length) {
       crateBtn.disabled = true;
-      crateLabel.textContent = hasLegalMerge()
-        ? 'No space — merge to free a cell'
-        : 'Board full — merge or clear space';
+      crateLabel.textContent = hasLegalMerge() ? 'No space — merge to free a cell' : 'Board full — clear some space';
       return;
     }
     crateBtn.disabled = false;
-    crateLabel.textContent = goodInfo(S.crate.chain, S.crate.tier).name + ' — drag it out';
+    crateLabel.textContent = goodInfo(S.crate.chain, S.crate.tier).name + ' — tap to unload';
   }
 
-  /* Consume the crate content and start the restock timer. */
   function useCrate() {
     S.crate = null;
     S.cooling = true;
@@ -412,9 +553,24 @@
     }, ms);
   }
 
-  function placeFromCrate(index) {
+  /* Tap the crate: the good drops on a random free cell — where it lands is the luck
+     the whole board layout has to cope with. */
+  function unloadCrate() {
+    if (!S.crate || S.cooling || S.busy) return;
+    clearSelection();
+    const free = emptyCells();
+    if (!free.length) {
+      if (S.crate.seal) {                       // no room: spend it on the humblest good instead
+        const pick = upgradable().sort((a, b) => a.tier - b.tier)[0];
+        if (!pick) return;
+        const seal = { seal: true, chain: 'seal', tier: 0, index: pick.index, el: null };
+        useCrate();
+        runCombo(pick, pick.index, seal);
+      }
+      return;
+    }
+    const index = free[randInt(0, free.length - 1)];
     const c = S.crate;
-    if (!c) return;
     const item = c.seal ? makeItem('seal', 0, index) : makeItem(c.chain, c.tier, index);
     item.el.classList.add('spawned');
     if (!c.seal) noteTier(c.chain, c.tier);
@@ -422,130 +578,161 @@
     afterBoardChange();
   }
 
-  /* Dropping the crate straight onto a matching good (or any good, for a seal) merges it. */
-  async function mergeFromCrate(targetIndex) {
-    const keeper = S.cells[targetIndex];
-    if (!keeper) return;
-    useCrate();
-    S.busy = true;
-    popItem(keeper);
-    await wait(90);
-    await resolveCombo(keeper);
+  /* ---------- selection ---------- */
+
+  function clearSelection() {
+    if (S.selected) S.selected.el.classList.remove('selected');
+    S.selected = null;
+    S.reach = { moves: [], merges: [] };
+    for (let i = 0; i < CELLS; i++) cellEls[i].classList.remove('can-move', 'can-merge', 'can-seal');
+    itemsEl.querySelectorAll('.target, .target-seal').forEach((el) => el.classList.remove('target', 'target-seal'));
+    ordersEl.querySelectorAll('.can-deliver').forEach((el) => el.classList.remove('can-deliver'));
+    hintEl.classList.remove('show');
   }
 
-  /* Tap instead of drag: drop it somewhere sensible without thinking about it. */
-  function autoPlaceCrate() {
-    if (!S.crate || S.cooling || S.busy) return;
-    const free = emptyCells();
-    if (S.crate.seal && !free.length) {
-      const pick = upgradable().sort((a, b) => a.tier - b.tier)[0];
-      if (pick) mergeFromCrate(pick.index);
+  function selectItem(item) {
+    clearSelection();
+    S.selected = item;
+    item.el.classList.add('selected');
+    S.reach = reachable(item);
+
+    S.reach.moves.forEach((i) => cellEls[i].classList.add('can-move'));
+    S.reach.merges.forEach((i) => {
+      cellEls[i].classList.add(item.seal ? 'can-seal' : 'can-merge');
+      const other = S.cells[i];
+      if (other) other.el.classList.add(item.seal ? 'target-seal' : 'target');
+    });
+    for (let i = 0; i < S.orders.length; i++) {
+      if (orderMatches(i, item)) ordersEl.children[i].classList.add('can-deliver');
+    }
+
+    hintEl.innerHTML = '';
+    const img = document.createElement('img');
+    img.src = item.seal ? 'art/goods/seal.svg' : goodSrc(item.chain, item.tier);
+    img.alt = '';
+    hintEl.appendChild(img);
+    hintEl.appendChild(document.createTextNode(
+      item.seal ? "Seal — spend it on any good" : goodInfo(item.chain, item.tier).name + ' · ' + moveOf(item.tier).label
+    ));
+    hintEl.classList.add('show');
+  }
+
+  function cellFromPoint(x, y) {
+    const r = itemsEl.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return -1;
+    const c = Math.min(COLS - 1, Math.floor((x - r.left) / (r.width / COLS)));
+    const rw = Math.min(ROWS - 1, Math.floor((y - r.top) / (r.height / ROWS)));
+    return rw * COLS + c;
+  }
+
+  function tapCell(index) {
+    if (S.busy || index < 0 || !isUnlocked(index)) return;
+    const here = S.cells[index];
+    const sel = S.selected;
+
+    if (sel) {
+      if (S.reach.merges.indexOf(index) !== -1) {
+        clearSelection();
+        if (sel.seal) runCombo(S.cells[index], index, sel);
+        else runCombo(sel, index, null);
+        return;
+      }
+      if (S.reach.moves.indexOf(index) !== -1) {
+        clearSelection();
+        moveItem(sel, index);
+        return;
+      }
+      if (here && here !== sel) { selectItem(here); return; }
+      clearSelection();
       return;
     }
-    if (!free.length) { renderCrate(); return; }
-    placeFromCrate(free[randInt(0, free.length - 1)]);
+    if (here) selectItem(here);
   }
 
-  /* ---------- merging ---------- */
-
-  /* Single, well-defined hook fired once per combo, after every merge has resolved. */
-  function onComboComplete(totalCoins, mergeCount) {
-    if (mergeCount >= 2) comboPop(lastMergeIndex, totalCoins, mergeCount);
-    if (EGG.on) rewardEgg(mergeCount);
-  }
-
-  let lastMergeIndex = 0;
-
-  async function doMerge(mover, targetIndex) {
-    const keeper = S.cells[targetIndex];
-    if (!keeper) return;
-
-    S.busy = true;
-    S.cells[mover.index] = null;
-    mover.index = targetIndex;
-    mover.el.classList.add('leaving');
-    placeItem(mover);
-    await wait(MERGE_STEP);
-    mover.el.remove();
-    await resolveCombo(keeper);
-  }
-
-  /* The keeper goes up one tier, then keeps eating matching neighbours.
-     Each step of the chain pays more than the last — that is what makes a combo a combo. */
-  async function resolveCombo(keeper) {
-    let total = 0;
-    let count = 0;
-
-    total += bumpKeeper(keeper, ++count);
-
-    let guard = 0;
-    while (guard++ < CASCADE_MAX && keeper.tier < MAX_TIER) {
-      const match = findMatchingNeighbour(keeper);
-      if (!match) break;
-      await wait(CASCADE_GAP);
-      S.cells[match.index] = null;
-      match.index = keeper.index;
-      match.el.classList.add('leaving');
-      placeItem(match);
-      await wait(MERGE_STEP);
-      match.el.remove();
-      total += bumpKeeper(keeper, ++count);
-    }
-
-    lastMergeIndex = keeper.index;
-    S.busy = false;
-    afterBoardChange();
-    onComboComplete(total, count);
-  }
-
-  function bumpKeeper(keeper, step) {
-    keeper.tier++;
-    paintItem(keeper);
-    popItem(keeper);
-    noteTier(keeper.chain, keeper.tier);
-    const multiplier = Math.min(step, COMBO_CAP);
-    const gain = keeper.tier * 5 * multiplier;
-    addCoins(gain);
-    coinPop(keeper.index, gain, multiplier);
-    lastMergeIndex = keeper.index;
-    return gain;
-  }
-
-  function findMatchingNeighbour(keeper) {
-    const ns = neighbours(keeper.index);
-    for (let k = 0; k < ns.length; k++) {
-      const other = S.cells[ns[k]];
-      if (other && other !== keeper && !other.seal && other.chain === keeper.chain && other.tier === keeper.tier) return other;
-    }
-    return null;
-  }
+  /* ---------- moving and merging ---------- */
 
   function moveItem(item, index) {
     S.cells[item.index] = null;
     item.index = index;
     S.cells[index] = item;
     placeItem(item);
-    afterBoardChange();
+    eggOnQuietMove();
+    endPlayerTurn();
   }
 
-  /* A seal is spent on a good anywhere on the board: it ignores adjacency. */
-  async function useSeal(seal, targetIndex) {
-    const keeper = S.cells[targetIndex];
-    if (!keeper || keeper.seal || keeper.tier >= MAX_TIER) return;
+  /* The good travels onto its twin and takes its place, one tier up. */
+  async function travelAndAbsorb(mover, targetIndex, step) {
+    const target = S.cells[targetIndex];
+    const gone = target.el;
+    gone.classList.add('leaving');
+    setTimeout(() => gone.remove(), 260);
+    S.cells[mover.index] = null;
+    S.cells[targetIndex] = mover;
+    mover.index = targetIndex;
+    placeItem(mover);
+    await wait(MOVE_STEP);
+    return levelUp(mover, step);
+  }
+
+  function levelUp(item, step) {
+    item.tier++;
+    paintItem(item);
+    popItem(item);
+    const isNew = noteTier(item.chain, item.tier);
+    const slotMult = slotMultiplier(item.chain, item.tier);
+    if (slotMult > 1) flashSlots(item.chain, item.tier);
+    const comboMult = Math.min(step, COMBO_CAP);
+    const gain = item.tier * 5 * comboMult * slotMult;
+    addCoins(gain);
+    coinPop(item.index, gain, comboMult, slotMult);
+    eggOnMerge(item.tier, slotMult, isNew);
+    return gain;
+  }
+
+  /* One player move can set off a whole journey: merge, travel, merge again… */
+  async function runCombo(mover, firstTarget, sealUsed) {
     S.busy = true;
-    S.cells[seal.index] = null;
-    seal.index = targetIndex;
-    seal.el.classList.add('leaving');
-    placeItem(seal);
-    await wait(MERGE_STEP);
-    seal.el.remove();
-    await resolveCombo(keeper);
+    let step = 0;
+    let total = 0;
+
+    if (sealUsed) {
+      if (sealUsed.el) {                        // a seal that was sitting on the board
+        S.cells[sealUsed.index] = null;
+        sealUsed.index = firstTarget;
+        sealUsed.el.classList.add('leaving');
+        placeItem(sealUsed);
+        await wait(MOVE_STEP);
+        sealUsed.el.remove();
+      }
+      total += levelUp(mover, ++step);
+    } else {
+      total += await travelAndAbsorb(mover, firstTarget, ++step);
+    }
+
+    while (step < CASCADE_MAX && mover.tier < MAX_TIER) {
+      const next = pickCascadeTarget(mover);
+      if (next < 0) break;
+      await wait(CASCADE_GAP);
+      total += await travelAndAbsorb(mover, next, ++step);
+    }
+
+    S.busy = false;
+    if (step >= 2) comboPop(mover.index, total, step);
+    endPlayerTurn();
+    playEggQueue();
+  }
+
+  /* Every move of the player's own hand shifts the multiplier queue. */
+  function endPlayerTurn() {
+    cycleSlots();
+    afterBoardChange();
   }
 
   function removeItem(item) {
     if (S.cells[item.index] === item) S.cells[item.index] = null;
+    if (S.selected === item) clearSelection();
     item.el.classList.add('leaving');
-    setTimeout(() => item.el.remove(), 160);
+    setTimeout(() => item.el.remove(), 200);
   }
 
   function afterBoardChange() {
@@ -554,190 +741,7 @@
     persist();
   }
 
-  /* ---------- drag & drop ---------- */
-
-  let drag = null;
-
-  const innerRect = () => itemsEl.getBoundingClientRect();
-
-  function cellFromPoint(x, y) {
-    const r = innerRect();
-    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return -1;
-    const c = Math.min(COLS - 1, Math.floor((x - r.left) / (r.width / COLS)));
-    const rw = Math.min(ROWS - 1, Math.floor((y - r.top) / (r.height / ROWS)));
-    return rw * COLS + c;
-  }
-
-  function orderSlotFromPoint(x, y) {
-    const el = document.elementFromPoint(x, y);
-    return el ? el.closest('.order-slot') : null;
-  }
-
-  /* dragging a good that is already on the board */
-  itemsEl.addEventListener('pointerdown', (e) => {
-    if (S.busy || drag) return;
-    const el = e.target.closest ? e.target.closest('.item') : null;
-    if (!el || !el.__item) return;
-    e.preventDefault();
-    drag = { item: el.__item, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId, fromCrate: false };
-    listenDrag();
-  });
-
-  /* dragging the next good out of the crate */
-  crateBtn.addEventListener('pointerdown', (e) => {
-    if (S.busy || drag || S.cooling || !S.crate || crateBtn.disabled) return;
-    drag = {
-      item: null, crate: S.crate, x0: e.clientX, y0: e.clientY,
-      moved: false, id: e.pointerId, fromCrate: true
-    };
-    listenDrag();
-  });
-
-  function listenDrag() {
-    window.addEventListener('pointermove', onDragMove);
-    window.addEventListener('pointerup', onDragEnd);
-    window.addEventListener('pointercancel', onDragEnd);
-  }
-
-  function ghostFromCrate() {
-    const c = drag.crate;
-    const el = document.createElement('div');
-    el.className = 'item dragging';
-    el.innerHTML = '<div class="face"><span class="tier"></span><img alt=""></div>';
-    const face = el.querySelector('.face');
-    if (c.seal) {
-      face.style.backgroundColor = SEAL_COLOR;
-      el.querySelector('.tier').textContent = '★';
-      el.querySelector('img').src = 'art/goods/seal.svg';
-      el.classList.add('seal');
-    } else {
-      const info = goodInfo(c.chain, c.tier);
-      face.style.backgroundColor = info.color;
-      el.querySelector('.tier').textContent = c.tier;
-      el.querySelector('img').src = goodSrc(c.chain, c.tier);
-      el.classList.toggle('light', isLight(info.color));
-    }
-    return el;
-  }
-
-  function beginDrag(e) {
-    const r = innerRect();
-    const el = drag.fromCrate ? ghostFromCrate() : drag.item.el;
-    el.style.width = (r.width / COLS) + 'px';
-    el.style.height = (r.height / ROWS) + 'px';
-    el.classList.add('dragging');
-    dragLayer.appendChild(el);
-    drag.el = el;
-    drag.moved = true;
-    moveGhost(e.clientX, e.clientY);
-  }
-
-  function moveGhost(x, y) {
-    drag.el.style.left = x + 'px';
-    drag.el.style.top = y + 'px';
-  }
-
-  function clearHighlights() {
-    cellsEl.querySelectorAll('.drop-ok, .drop-merge, .drop-seal').forEach((c) => c.classList.remove('drop-ok', 'drop-merge', 'drop-seal'));
-    ordersEl.querySelectorAll('.drop-ok').forEach((c) => c.classList.remove('drop-ok'));
-  }
-
-  function onDragMove(e) {
-    if (!drag || e.pointerId !== drag.id) return;
-    if (!drag.moved) {
-      if (Math.abs(e.clientX - drag.x0) < 6 && Math.abs(e.clientY - drag.y0) < 6) return;
-      beginDrag(e);
-    }
-    e.preventDefault();
-    moveGhost(e.clientX, e.clientY);
-    clearHighlights();
-
-    if (!drag.fromCrate) {
-      const slot = orderSlotFromPoint(e.clientX, e.clientY);
-      if (slot) {
-        if (orderMatches(Number(slot.dataset.slot), drag.item)) slot.classList.add('drop-ok');
-        return;
-      }
-    }
-    const idx = cellFromPoint(e.clientX, e.clientY);
-    const kind = dropKind(idx);
-    if (kind === 'merge') cellEls[idx].classList.add('drop-merge');
-    else if (kind === 'seal') cellEls[idx].classList.add('drop-seal');
-    else if (kind === 'move') cellEls[idx].classList.add('drop-ok');
-  }
-
-  /* What would happen if the thing being dragged were dropped on this cell? */
-  function dropKind(index) {
-    if (index < 0 || !isUnlocked(index)) return null;
-    const target = S.cells[index];
-    const carried = drag.fromCrate ? drag.crate : drag.item;
-    const isSeal = drag.fromCrate ? !!drag.crate.seal : !!drag.item.seal;
-
-    if (!drag.fromCrate && index === drag.item.index) return null;
-
-    if (!target) return 'move';
-    if (target.seal) return null;                       // nothing merges into a seal
-    if (isSeal) return target.tier < MAX_TIER ? 'seal' : null;
-    if (target.chain !== carried.chain || target.tier !== carried.tier || target.tier >= MAX_TIER) return null;
-    // goods already on the board still need to be neighbours; the crate drops straight in
-    return drag.fromCrate || areAdjacent(drag.item.index, index) ? 'merge' : null;
-  }
-
-  function onDragEnd(e) {
-    if (!drag || e.pointerId !== drag.id) return;
-    window.removeEventListener('pointermove', onDragMove);
-    window.removeEventListener('pointerup', onDragEnd);
-    window.removeEventListener('pointercancel', onDragEnd);
-    clearHighlights();
-
-    const d = drag;
-    const x = e.clientX, y = e.clientY;
-
-    if (!d.moved) {
-      drag = null;
-      if (d.fromCrate) autoPlaceCrate();
-      return;
-    }
-
-    if (d.fromCrate) {
-      d.el.remove();
-      const idx = cellFromPoint(x, y);
-      const kind = dropKind(idx);
-      drag = null;
-      if (kind === 'move') placeFromCrate(idx);
-      else if (kind === 'merge' || kind === 'seal') mergeFromCrate(idx);
-      return;
-    }
-
-    // put the tile back into the board layer at its current cell before animating anything
-    const item = d.item;
-    const el = item.el;
-    el.classList.remove('dragging');
-    el.style.width = '';
-    el.style.height = '';
-    itemsEl.appendChild(el);
-    placeItem(item);
-    void el.offsetWidth;
-
-    const slot = orderSlotFromPoint(x, y);
-    if (slot) {
-      const n = Number(slot.dataset.slot);
-      drag = null;
-      if (orderMatches(n, item)) fulfillOrder(n, item);
-      return;
-    }
-
-    const idx = cellFromPoint(x, y);
-    const kind = dropKind(idx);
-    drag = null;
-    if (kind === 'merge') doMerge(item, idx);
-    else if (kind === 'seal') useSeal(item, idx);
-    else if (kind === 'move') moveItem(item, idx);
-  }
-
-  /* ---------- customer orders ----------
-     Some customers want more than one of the same good. A bundle pays a premium, which
-     is the only reason to ever hold goods back instead of merging everything upwards. */
+  /* ---------- customer orders ---------- */
 
   function orderPay(tier, qty) {
     return Math.round(tier * 20 * qty * (1 + 0.25 * (qty - 1)));
@@ -765,21 +769,26 @@
     return true;
   }
 
-  function fulfillOrder(slotIndex, item) {
+  function deliverOrder(slotIndex) {
     const o = S.orders[slotIndex];
+    const item = S.selected;
+    if (!o || !item || !orderMatches(slotIndex, item)) return;
+    const index = item.index;
+    clearSelection();
     removeItem(item);
     o.filled++;
     if (o.filled < o.qty) {
       renderOrders(slotIndex);
-      afterBoardChange();
-      return;
+    } else {
+      addCoins(o.pay);
+      coinPop(index, o.pay, 0, 0);
+      eggOnOrder(o.tier, o.qty);
+      S.orders[slotIndex] = null;
+      renderOrders();
+      S.nextOrderAt = Math.min(S.nextOrderAt, Date.now() + 6000);
+      playEggQueue();
     }
-    addCoins(o.pay);
-    coinPop(item.index, o.pay, 0);
-    S.orders[slotIndex] = null;
-    renderOrders();
-    S.nextOrderAt = Math.min(S.nextOrderAt, Date.now() + 6000);
-    afterBoardChange();
+    endPlayerTurn();
   }
 
   function renderOrders(popSlot) {
@@ -799,9 +808,7 @@
         (o.qty > 1 ? '<span class="o-qty">' + o.filled + '/' + o.qty + '</span>' : '') +
         '<img src="' + goodSrc(o.chain, o.tier) + '" alt="' + info.name + '">' +
         '<span class="o-pay">+' + o.pay + '</span>';
-      el.title = o.qty > 1
-        ? o.qty + '× ' + info.name + ' — pays ' + o.pay + ' on delivery'
-        : info.name + ' — pays ' + o.pay;
+      el.title = (o.qty > 1 ? o.qty + '× ' : '') + info.name + ' — pays ' + o.pay;
       if (popSlot === i) {
         el.classList.add('pop');
         setTimeout(() => el.classList.remove('pop'), 400);
@@ -852,7 +859,7 @@
       cost: () => (S.finerLevel < FINER_COSTS.length ? FINER_COSTS[S.finerLevel] : null),
       buy: () => {
         S.finerLevel++;
-        showBanner('The crate now stocks tier ' + (1 + S.finerLevel) + '!', 'art/ui/crate.svg');
+        showBanner('The crate now stocks tier ' + crateTier() + '!', 'art/ui/crate.svg');
         renderCrate();
       }
     },
@@ -911,8 +918,10 @@
         if (cost === null || S.coins < cost) return;
         if (entry.enabled && !entry.enabled()) return;
         addCoins(-cost);
+        S.spent += cost;                        // every coin spent here raises N in gif mode
         entry.buy();
         updateShop();
+        renderMissCounter();
         persist();
       });
       entry.row = row;
@@ -947,25 +956,24 @@
     updateShop();
   }
 
-  /* ---------- easter egg ---------- */
+  /* ---------- easter egg ----------
+     Every merge earns screen time: the tier you just made, times N, times whatever the
+     multiplier queue was paying. Moves that merge nothing pile up in a counter that is
+     cashed in the moment you discover a good you had never made before. */
 
   const EGG_TAPS = 3;
   const EGG_TAP_WINDOW = 600;
-  const EGG_BASE = 4;              // seconds earned by any combo
-  const EGG_PER_MERGE = 3;         // ...plus this much per merge in the chain
-  const EGG_CAP = 40;              // per combo
-  const REEL_CAP = 180;            // the bank stops filling here
-  const REEL_SLICE = 8;            // seconds each gif gets inside a reel
-  const EGG_AUTOPLAY = false;      // true = the spec's original "one gif right after every combo"
-  const EGG_LEAD_IN = 600;         // ...in that mode, let the coin summary be seen first
+  const COINS_PER_N = 1000;
 
-  const EGG = { on: false, pool: [], deck: [], playing: false, bank: 0 };
+  const EGG = { on: false, pool: [], deck: [], playing: false, misses: 0, queue: [] };
 
   const eggBar = $('#egg-bar');
   const eggStage = $('#egg-stage');
   const eggTime = $('#egg-time');
-  const reelBtn = $('#reel-btn');
-  const reelLabel = $('#reel-label');
+  const missCounter = $('#miss-counter');
+  const missValue = $('#miss-value');
+
+  const eggN = () => 1 + Math.floor(S.spent / COINS_PER_N);
 
   let tapCount = 0;
   let tapTimer = null;
@@ -977,11 +985,42 @@
     if (tapCount >= EGG_TAPS) {
       tapCount = 0;
       document.body.classList.add('egg');   // palette flips at once, before anything loads
-      reelBtn.hidden = EGG_AUTOPLAY;
-      renderReel();
+      missCounter.hidden = false;
+      renderMissCounter();
       pickZip();
     }
   });
+
+  function renderMissCounter() {
+    if (missCounter.hidden) return;
+    missValue.textContent = '+' + EGG.misses;
+    missCounter.title = 'Moves without a merge: +' + EGG.misses + 's on the next new good · N = ' + eggN();
+  }
+
+  function eggOnQuietMove() {
+    if (!EGG.on) return;
+    EGG.misses++;
+    renderMissCounter();
+    missCounter.classList.remove('tick');
+    void missCounter.offsetWidth;
+    missCounter.classList.add('tick');
+  }
+
+  function eggOnMerge(tier, slotMult, isNew) {
+    if (!EGG.on) return;
+    let seconds = tier * eggN() * slotMult;
+    if (isNew) {
+      seconds += EGG.misses;
+      EGG.misses = 0;
+      renderMissCounter();
+    }
+    EGG.queue.push(seconds);
+  }
+
+  function eggOnOrder(tier, qty) {
+    if (!EGG.on) return;
+    EGG.queue.push(tier * qty * eggN());
+  }
 
   function pickZip() {
     const input = document.createElement('input');
@@ -1012,34 +1051,22 @@
     return jszipLoader;
   }
 
-  /* Progressive load: the player keeps playing while the gifs trickle in. */
   async function loadZip(file) {
     EGG.on = true;
-    reelBtn.hidden = EGG_AUTOPLAY;
+    missCounter.hidden = false;
+    renderMissCounter();
     setBar(0.02);
     let JSZipLib;
-    try {
-      JSZipLib = await loadJSZip();
-    } catch (e) {
-      hideBar();
-      return;
-    }
+    try { JSZipLib = await loadJSZip(); } catch (e) { hideBar(); return; }
     let zip;
-    try {
-      zip = await JSZipLib.loadAsync(file);
-    } catch (e) {
-      hideBar();
-      return;
-    }
+    try { zip = await JSZipLib.loadAsync(file); } catch (e) { hideBar(); return; }
 
     const entries = [];
-    zip.forEach((path, entry) => {
-      if (!entry.dir && /\.gif$/i.test(path)) entries.push(entry);
-    });
+    zip.forEach((path, entry) => { if (!entry.dir && /\.gif$/i.test(path)) entries.push(entry); });
     if (!entries.length) { hideBar(); return; }
 
     let done = 0;
-    for (const entry of entries) {          // zip order, so the first files are ready first
+    for (const entry of entries) {
       try {
         const data = await entry.async('blob');
         addGif(URL.createObjectURL(new Blob([data], { type: 'image/gif' })));
@@ -1048,7 +1075,6 @@
       }
       done++;
       setBar(done / entries.length);
-      renderReel();
     }
     hideBar();
   }
@@ -1073,8 +1099,6 @@
     return list;
   }
 
-  /* Deck: every gif plays once before any repeat. Newcomers slip in among the undrawn
-     ones, so the order they finished loading in doesn't decide what is seen first. */
   function addGif(url) {
     EGG.pool.push(url);
     EGG.deck.splice(randInt(0, EGG.deck.length), 0, url);
@@ -1088,92 +1112,52 @@
     return EGG.deck.pop();
   }
 
-  /* A combo earns screen time instead of spending it immediately: the seconds go into
-     the reel, and the player decides when to sit back and watch. */
-  function rewardEgg(mergeCount) {
-    const seconds = Math.min(EGG_CAP, EGG_BASE + mergeCount * EGG_PER_MERGE);
-    if (EGG_AUTOPLAY) { autoPlayGif(seconds); return; }
-    EGG.bank = Math.min(REEL_CAP, EGG.bank + seconds);
-    renderReel();
-    reelBtn.classList.remove('earned');
-    void reelBtn.offsetWidth;
-    reelBtn.classList.add('earned');
-  }
+  /* A combo can earn several gifs; they play one after the other, then the game is back. */
+  async function playEggQueue() {
+    if (!EGG.on || EGG.playing) return;
+    if (!EGG.pool.length) { EGG.queue.length = 0; return; }
+    if (!EGG.queue.length) return;
 
-  function renderReel() {
-    if (reelBtn.hidden) return;
-    reelLabel.textContent = Math.round(EGG.bank) + 's';
-    reelBtn.disabled = EGG.bank < 1 || !EGG.pool.length || EGG.playing;
-    reelBtn.classList.toggle('full', EGG.bank >= REEL_CAP);
-  }
-
-  async function playReel() {
-    if (EGG.playing || EGG.bank < 1 || !EGG.pool.length) return;
     EGG.playing = true;
-    renderReel();
-    const watched = Math.round(EGG.bank);
     eggStage.classList.add('show');
-
-    while (EGG.bank >= 1 && EGG.pool.length) {
-      const slice = Math.min(EGG.bank, REEL_SLICE);
+    while (EGG.queue.length) {
+      const seconds = EGG.queue.shift();
       const url = drawGif();
       if (!url) break;
       const img = document.createElement('img');
       img.src = url;
       img.alt = '';
       eggStage.insertBefore(img, eggTime);
-      const last = EGG.bank - slice < 1;
-      if (last) {
-        eggTime.textContent = watched + 's';
-        setTimeout(() => eggTime.classList.add('show'), Math.max(0, slice * 1000 - 500));
-      }
-      await wait(slice * 1000);
-      img.remove();
-      EGG.bank -= slice;
-    }
-
-    EGG.bank = 0;
-    eggStage.classList.remove('show');
-    eggTime.classList.remove('show');
-    EGG.playing = false;
-    renderReel();
-  }
-
-  /* Kept for EGG_AUTOPLAY: one gif right after the combo, as in the original spec. */
-  function autoPlayGif(seconds) {
-    if (EGG.playing) return;
-    const url = drawGif();
-    if (!url) return;
-    EGG.playing = true;
-    setTimeout(() => {
-      const img = document.createElement('img');
-      img.src = url;
-      img.alt = '';
-      eggStage.insertBefore(img, eggTime);
-      eggStage.classList.add('show');
       eggTime.textContent = seconds + 's';
-      setTimeout(() => eggTime.classList.add('show'), Math.max(0, seconds * 1000 - 500));
-      setTimeout(() => {
-        eggStage.classList.remove('show');
-        eggTime.classList.remove('show');
-        setTimeout(() => { img.remove(); EGG.playing = false; }, 300);
-      }, seconds * 1000);
-    }, EGG_LEAD_IN);
+      eggTime.classList.remove('show');
+      const label = setTimeout(() => eggTime.classList.add('show'), Math.max(0, seconds * 1000 - 500));
+      await wait(seconds * 1000);
+      clearTimeout(label);
+      eggTime.classList.remove('show');
+      img.remove();
+    }
+    eggStage.classList.remove('show');
+    EGG.playing = false;
   }
 
   /* ---------- wiring ---------- */
 
-  crateBtn.addEventListener('click', (e) => { e.preventDefault(); });
-  reelBtn.addEventListener('click', playReel);
+  boardEl.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    tapCell(cellFromPoint(e.clientX, e.clientY));
+  });
+  boardEl.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  ordersEl.addEventListener('click', (e) => {
+    const slot = e.target.closest ? e.target.closest('.order-slot') : null;
+    if (slot && slot.classList.contains('can-deliver')) deliverOrder(Number(slot.dataset.slot));
+  });
+
+  crateBtn.addEventListener('click', unloadCrate);
   shopBtn.addEventListener('click', () => toggleShop(shopEl.classList.contains('hidden')));
   $('#shop-close').addEventListener('click', () => toggleShop(false));
   shopEl.addEventListener('pointerdown', (e) => { if (e.target === shopEl) toggleShop(false); });
-  boardEl.addEventListener('contextmenu', (e) => e.preventDefault());
-  window.addEventListener('resize', () => {
-    sizeBoard();
-    if (drag && drag.moved) return;
-    allItems().forEach(placeItem);
-  });
+  window.addEventListener('resize', () => { sizeBoard(); allItems().forEach(placeItem); });
 
   if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
     document.body.classList.add('capacitor');
@@ -1187,6 +1171,7 @@
   restore();
   buildShop();
   renderOrders();
+  fillSlots();
   restockCrate();
   renderCrate();
   S.nextOrderAt = Date.now() + FIRST_ORDER;
@@ -1194,10 +1179,10 @@
 
   if (location.search.indexOf('debug') !== -1) {
     window.__mm = {
-      S: S, makeItem: makeItem, addCoins: addCoins, doMerge: doMerge, useSeal: useSeal,
-      restockCrate: restockCrate, placeFromCrate: placeFromCrate, autoPlaceCrate: autoPlaceCrate,
-      renderOrders: renderOrders, createOrder: createOrder,
-      EGG: EGG, loadEggZip: loadZip, drawGif: drawGif, playReel: playReel, rewardEgg: rewardEgg
+      S: S, makeItem: makeItem, addCoins: addCoins, reachable: reachable, runCombo: runCombo,
+      selectItem: selectItem, tapCell: tapCell, unloadCrate: unloadCrate, restockCrate: restockCrate,
+      renderOrders: renderOrders, renderSlots: renderSlots, cycleSlots: cycleSlots, fillSlots: fillSlots,
+      EGG: EGG, loadEggZip: loadZip, drawGif: drawGif, playEggQueue: playEggQueue, eggN: eggN
     };
   }
 })();

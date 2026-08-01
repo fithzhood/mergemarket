@@ -1,5 +1,4 @@
-/* Merge Market — tier tables for the good chains.
-   Each chain is a ladder of 10 goods; merging two identical goods yields the next one up.
+/* Merge Market — goods and how they move.
    `art` is the file name in art/goods/ (Twemoji SVG, so every device draws the same good). */
 
 const CHAINS = {
@@ -39,6 +38,28 @@ const CHAINS = {
 
 const MAX_TIER = 10;
 
+/* Movement, chess style. Both chains share the ladder, so it is learnt once.
+   `slides` are blocked by whatever stands in the way; `jumps` fly over everything.
+   A move may end on an empty cell, or on an identical good — which is a merge. */
+
+const ORTH = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+const DIAG = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+const ALL8 = ORTH.concat(DIAG);
+const KNIGHT = [[-2, -1], [-2, 1], [2, -1], [2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2]];
+
+const MOVES = [
+  { label: '1 step straight',      slides: ORTH, range: 1 },
+  { label: '1 step diagonal',      slides: DIAG, range: 1 },
+  { label: '1 step any way',       slides: ALL8, range: 1 },
+  { label: 'knight jump',          jumps: KNIGHT },
+  { label: 'up to 2 straight',     slides: ORTH, range: 2 },
+  { label: 'up to 2 diagonal',     slides: DIAG, range: 2 },
+  { label: 'knight + 1 straight',  jumps: KNIGHT, slides: ORTH, range: 1 },
+  { label: 'any distance straight', slides: ORTH, range: 99 },
+  { label: 'any distance diagonal', slides: DIAG, range: 99 },
+  { label: 'any way, any distance', slides: ALL8, range: 99 }
+];
+
 /* tier is 1-based; returns { name, art, color } */
 function goodInfo(chainId, tier) {
   return CHAINS[chainId].tiers[tier - 1];
@@ -46,4 +67,8 @@ function goodInfo(chainId, tier) {
 
 function goodSrc(chainId, tier) {
   return 'art/goods/' + goodInfo(chainId, tier).art + '.svg';
+}
+
+function moveOf(tier) {
+  return MOVES[Math.min(tier, MOVES.length) - 1];
 }
