@@ -14,10 +14,11 @@
   const START_ROWS = 4;
   const CELLS = COLS * ROWS;
 
-  /* the crate gets slower the fuller the stall is — merging is what keeps supply flowing */
-  const RESTOCK_MIN = 700;            // ms on an empty stall
-  const RESTOCK_MAX = 4500;           // ms when every unlocked cell is taken
-  const FASTER_FACTOR = [1, 0.85, 0.72, 0.6];
+  /* the crate gets slower the fuller the stall is — merging is what keeps supply flowing,
+     and the wait is long enough that hoarding goods is genuinely expensive */
+  const RESTOCK_MIN = 1800;           // ms on an empty stall
+  const RESTOCK_MAX = 12000;          // ms when every unlocked cell is taken
+  const FASTER_FACTOR = [1, 0.8, 0.65, 0.5];
 
   const EXPAND_COSTS = [200, 500, 1000, 2000];
   const FINER_COSTS = [800, 1800, 4000, 9000, 20000];
@@ -31,7 +32,6 @@
   const EXTRA_START = 4;              // first seat bought with coins pays ×4, then ×5…
   const MAX_SEATS = 7;
   const SPEND_PER_SEAT = 1000;        // coins spent in the shop per extra seat
-  const EMPTY_CHANCE = 0.32;          // how often a seat asks for nothing at all
 
   const SEAL_CHANCE = 0.06;
   const SEAL_FROM_TIER = 3;
@@ -430,12 +430,24 @@
     return out.concat(BASE_MULTS);
   }
 
-  function newSlotEntry() {
-    if (Math.random() < EMPTY_CHANCE) return { empty: true };
-    const chain = S.chains[randInt(0, S.chains.length - 1)];
+  /* Everything the market could ask for right now, with "nothing" as one more entry in the
+     pool rather than a fixed chance: with only bread around it is bread or nothing, half and
+     half, and the wider the range of goods gets the rarer an empty seat becomes. */
+  function demandPool() {
     const min = Math.min(MAX_TIER, crateTier() + 1);
     const max = Math.min(MAX_TIER, Math.max(min, topBoardTier() + 1));
-    return { chain: chain, tier: randInt(min, max) };
+    const pool = [];
+    for (let c = 0; c < S.chains.length; c++) {
+      for (let t = min; t <= max; t++) pool.push({ chain: S.chains[c], tier: t });
+    }
+    pool.push({ empty: true });
+    return pool;
+  }
+
+  function newSlotEntry() {
+    const pool = demandPool();
+    const pick = pool[randInt(0, pool.length - 1)];
+    return pick.empty ? { empty: true } : { chain: pick.chain, tier: pick.tier };
   }
 
   /* keeps the queue as long as the seats the player has paid for */
@@ -1112,6 +1124,7 @@
       S: S, makeItem: makeItem, addCoins: addCoins, reachable: reachable, runCombo: runCombo,
       selectItem: selectItem, tapCell: tapCell, unloadCrate: unloadCrate, restockCrate: restockCrate,
       renderSlots: renderSlots, cycleSlots: cycleSlots, syncSeats: syncSeats, seatMults: seatMults,
+      demandPool: demandPool, newSlotEntry: newSlotEntry,
       demandMultiplier: demandMultiplier, restockMs: restockMs, occupancy: occupancy,
       EGG: EGG, loadEggZip: loadZip, drawGif: drawGif, playEggQueue: playEggQueue
     };
