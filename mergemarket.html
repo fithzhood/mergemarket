@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta name="theme-color" content="#8a5a2b">
+  <title>Merge Market</title>
+  <link rel="stylesheet" href="mergemarket.css?v=1">
+</head>
+<body>
+
+  <header id="topbar">
+    <div id="coins" title="Coins">
+      <span class="coin-icon">🪙</span><span id="coin-value">0</span>
+    </div>
+    <div id="orders">
+      <div class="order-slot" data-slot="0"></div>
+      <div class="order-slot" data-slot="1"></div>
+      <div class="order-slot" data-slot="2"></div>
+    </div>
+  </header>
+
+  <main id="stage">
+    <div id="board">
+      <div id="cells"></div>
+      <div id="items"></div>
+      <div id="fx"></div>
+      <div id="banner"></div>
+    </div>
+  </main>
+
+  <footer id="bottombar">
+    <button id="spawn-btn" type="button">
+      <span id="spawn-fill"></span>
+      <span id="spawn-label">New Good</span>
+    </button>
+    <button id="shop-btn" type="button" title="Shop">🛒</button>
+  </footer>
+
+  <div id="shop" class="hidden">
+    <div id="shop-panel">
+      <div id="shop-head">
+        <h2>Shop</h2>
+        <button id="shop-close" type="button">✕</button>
+      </div>
+      <div id="shop-list"></div>
+    </div>
+  </div>
+
+  <div id="drag-layer"></div>
+
+  <script src="mergemarket-data.js?v=1"></script>
+  <script src="mergemarket.js?v=1"></script>
+</body>
+</html>
