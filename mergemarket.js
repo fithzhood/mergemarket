@@ -33,8 +33,13 @@
   const MAX_SEATS = 7;
   const SPEND_PER_SEAT = 1000;        // coins spent in the shop per extra seat
 
-  const SEAL_CHANCE = 0.06;
-  const SEAL_FROM_TIER = 3;
+  /* what comes out of the crate: the humblest good it stocks turns up 80% of the time, and
+     the other 20% is split among everything else the player has unlocked, halving with every
+     rank — so a high good is a small windfall and the seal is always the rarest thing of all */
+  const CRATE_BASE_SHARE = 80;
+  const CRATE_REST_SHARE = 20;
+  const SEAL_MAX_WEIGHT = 2;          // keeps the seal rare even when nothing else competes
+  const SEAL_FROM_TIER = 3;           // ...and it stays out of the game until tier 3 is reached
   const SEAL_COLOR = '#b8323f';
 
   const MOVE_STEP = 170;
@@ -531,14 +536,50 @@
 
   /* ---------- the crate ---------- */
 
+  /* Everything the crate could hold, with the weight of each. The lowest good it stocks keeps
+     80% of the mass; every rank above it halves the share of what is left; the seal continues
+     that decay one step further, so it is always the rarest entry in the list. */
+  function cratePool() {
+    const minTier = crateTier();
+    const entries = [];
+    let deepest = 0;
+    S.chains.forEach((chain) => {
+      const top = Math.max(minTier, Math.min(MAX_TIER, S.maxTier[chain]));
+      for (let t = minTier; t <= top; t++) {
+        const k = t - minTier;
+        if (k > deepest) deepest = k;
+        const share = k === 0 ? CRATE_BASE_SHARE : CRATE_REST_SHARE / Math.pow(2, k);
+        entries.push({ chain: chain, tier: t, weight: share / S.chains.length });
+      }
+    });
+    if (Math.max(S.maxTier.harvest, S.maxTier.craft) >= SEAL_FROM_TIER) {
+      entries.push({
+        seal: true,                             // one step past the rarest good of any chain
+        weight: Math.min(CRATE_REST_SHARE / Math.pow(2, deepest + 1) / S.chains.length, SEAL_MAX_WEIGHT)
+      });
+    }
+    return entries;
+  }
+
+  function drawFromCratePool() {
+    const pool = cratePool();
+    let total = 0;
+    for (let i = 0; i < pool.length; i++) total += pool[i].weight;
+    let roll = Math.random() * total;
+    for (let i = 0; i < pool.length; i++) {
+      roll -= pool[i].weight;
+      if (roll <= 0) return pool[i];
+    }
+    return pool[0];
+  }
+
   function restockCrate() {
     if (S.crate) return;
-    const stuck = !emptyCells().length && !hasLegalMerge();
-    if (stuck || (Math.max(S.maxTier.harvest, S.maxTier.craft) >= SEAL_FROM_TIER && Math.random() < SEAL_CHANCE)) {
-      S.crate = { seal: true };
+    if (!emptyCells().length && !hasLegalMerge()) {
+      S.crate = { seal: true };                 // the stall is stuck: the seal is the way out
     } else {
-      const chain = S.chains[randInt(0, S.chains.length - 1)];
-      S.crate = { chain: chain, tier: crateTier() };
+      const pick = drawFromCratePool();
+      S.crate = pick.seal ? { seal: true } : { chain: pick.chain, tier: pick.tier };
     }
     renderCrate();
     persist();
@@ -1125,6 +1166,7 @@
       selectItem: selectItem, tapCell: tapCell, unloadCrate: unloadCrate, restockCrate: restockCrate,
       renderSlots: renderSlots, cycleSlots: cycleSlots, syncSeats: syncSeats, seatMults: seatMults,
       demandPool: demandPool, newSlotEntry: newSlotEntry,
+      cratePool: cratePool, drawFromCratePool: drawFromCratePool,
       demandMultiplier: demandMultiplier, restockMs: restockMs, occupancy: occupancy,
       EGG: EGG, loadEggZip: loadZip, drawGif: drawGif, playEggQueue: playEggQueue
     };
