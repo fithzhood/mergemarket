@@ -1,7 +1,8 @@
 /* Merge Market — vanilla JS.
    Goods sit on a grid and move like chess pieces: tap one, the cells it can reach light up,
    tap a cell to move there. Landing on an identical good merges it into the next tier, and
-   the new good keeps travelling to whatever it can reach — that chain is the combo. */
+   the new good keeps travelling to whatever it can reach — that chain is the combo.
+   What the market pays for is the demand queue at the top, which shifts on every move. */
 
 (function () {
   'use strict';
@@ -13,7 +14,11 @@
   const START_ROWS = 4;
   const CELLS = COLS * ROWS;
 
-  const RESTOCK_MS = [1500, 1200, 950, 750];   // crate refill time per Faster Restock level
+  /* the crate gets slower the fuller the stall is — merging is what keeps supply flowing */
+  const RESTOCK_MIN = 700;            // ms on an empty stall
+  const RESTOCK_MAX = 4500;           // ms when every unlocked cell is taken
+  const FASTER_FACTOR = [1, 0.85, 0.72, 0.6];
+
   const EXPAND_COSTS = [200, 500, 1000, 2000];
   const FINER_COSTS = [800, 1800, 4000, 9000, 20000];
   const FASTER_COSTS = [600, 1500, 3500];
@@ -22,21 +27,20 @@
   const CHAIN_COST = 1200;
 
   const COMBO_CAP = 5;                // the combo multiplier stops growing here
-  const SLOT_MULT = [5, 3, 2];        // leftmost pays ×5, rightmost ×2
+  const BASE_MULTS = [3, 2, 0];       // demand seats, left to right, before any upgrade
+  const EXTRA_START = 4;              // first seat bought with coins pays ×4, then ×5…
+  const MAX_SEATS = 7;
+  const SPEND_PER_SEAT = 1000;        // coins spent in the shop per extra seat
+  const EMPTY_CHANCE = 0.32;          // how often a seat asks for nothing at all
+
   const SEAL_CHANCE = 0.06;
   const SEAL_FROM_TIER = 3;
   const SEAL_COLOR = '#b8323f';
 
-  const ORDER_MIN = 20000;
-  const ORDER_MAX = 30000;
-  const FIRST_ORDER = 8000;
-  const ORDER_RANGE = 3;
-  const BUNDLE_FROM_TIER = 3;
-
-  const MOVE_STEP = 170;              // travel animation
+  const MOVE_STEP = 170;
   const CASCADE_GAP = 130;
   const CASCADE_MAX = 40;
-  const SAVE_KEY = 'mergemarket-save-v3';
+  const SAVE_KEY = 'mergemarket-save-v4';
 
   /* ---------- state ---------- */
 
@@ -44,13 +48,11 @@
     cells: new Array(CELLS).fill(null),
     unlockedRows: START_ROWS,
     coins: 0,
-    spent: 0,                         // everything ever paid to the shop — drives N in gif mode
+    spent: 0,                         // everything ever paid to the shop — buys demand seats
     expansions: 0,
     chains: ['harvest'],
     maxTier: { harvest: 0, craft: 0 },
-    orders: [null, null, null],
-    slots: [null, null, null],        // multiplier queue: 0 = leftmost (×5)
-    nextOrderAt: 0,
+    slots: [],                        // demand queue: index 0 is the leftmost seat
     crate: null,
     finerLevel: 0,
     fasterLevel: 0,
@@ -72,7 +74,6 @@
   const coinsEl = $('#coins');
   const coinValueEl = $('#coin-value');
   const slotsEl = $('#slots');
-  const ordersEl = $('#orders');
   const crateBtn = $('#crate-btn');
   const crateImg = $('#crate-img');
   const crateLabel = $('#crate-label');
@@ -99,7 +100,6 @@
   const rowOf = (i) => Math.floor(i / COLS);
   const colOf = (i) => i % COLS;
   const isUnlocked = (i) => rowOf(i) < S.unlockedRows;
-  const restockMs = () => RESTOCK_MS[Math.min(S.fasterLevel, RESTOCK_MS.length - 1)];
   const crateTier = () => Math.min(MAX_TIER - 1, 1 + S.finerLevel);
 
   function offset(index, dr, dc) {
@@ -115,9 +115,14 @@
     return (0.299 * r + 0.587 * g + 0.114 * b) > 165;
   }
 
-  /* ---------- movement ----------
-     `cellAt` can be swapped for a hypothetical board, which is how the cascade looks
-     one step ahead before deciding where to travel. */
+  const occupancy = () => Math.min(1, allItems().length / (S.unlockedRows * COLS));
+
+  function restockMs() {
+    const ms = RESTOCK_MIN + (RESTOCK_MAX - RESTOCK_MIN) * occupancy();
+    return Math.round(ms * FASTER_FACTOR[Math.min(S.fasterLevel, FASTER_FACTOR.length - 1)]);
+  }
+
+  /* ---------- movement ---------- */
 
   const boardCell = (i) => S.cells[i];
 
@@ -187,8 +192,7 @@
   function hasLegalMerge() {
     for (let i = 0; i < CELLS; i++) {
       const it = S.cells[i];
-      if (!it) continue;
-      if (reachable(it).merges.length) return true;
+      if (it && reachable(it).merges.length) return true;
     }
     return false;
   }
@@ -291,7 +295,6 @@
         expansions: S.expansions,
         chains: S.chains,
         maxTier: S.maxTier,
-        orders: S.orders,
         slots: S.slots,
         crate: S.crate,
         finerLevel: S.finerLevel,
@@ -322,18 +325,10 @@
       S.maxTier.harvest = Math.min(MAX_TIER, data.maxTier.harvest | 0);
       S.maxTier.craft = Math.min(MAX_TIER, data.maxTier.craft | 0);
     }
-    if (Array.isArray(data.orders)) {
-      S.orders = S.orders.map((_, i) => {
-        const o = data.orders[i];
-        if (!o || !CHAINS[o.chain] || !(o.tier >= 1 && o.tier <= MAX_TIER)) return null;
-        const qty = Math.min(3, Math.max(1, o.qty | 0 || 1));
-        return { chain: o.chain, tier: o.tier, qty: qty, filled: Math.min(qty - 1, Math.max(0, o.filled | 0)), pay: orderPay(o.tier, qty) };
-      });
-    }
     if (Array.isArray(data.slots)) {
-      S.slots = S.slots.map((_, i) => {
-        const s = data.slots[i];
-        return (s && CHAINS[s.chain] && s.tier >= 1 && s.tier <= MAX_TIER) ? { chain: s.chain, tier: s.tier } : null;
+      S.slots = data.slots.map((s) => {
+        if (!s || s.empty) return { empty: true };
+        return (CHAINS[s.chain] && s.tier >= 1 && s.tier <= MAX_TIER) ? { chain: s.chain, tier: s.tier } : { empty: true };
       });
     }
     if (data.crate && (data.crate.seal || (CHAINS[data.crate.chain] && data.crate.tier >= 1))) {
@@ -374,7 +369,7 @@
     return el;
   }
 
-  function coinPop(index, amount, comboMult, slotMult) {
+  function coinPop(index, amount, comboMult, demandMult) {
     const el = fxAt(index, 'coin-pop', 950);
     el.textContent = '+' + amount;
     if (comboMult > 1) {
@@ -383,17 +378,16 @@
       m.textContent = '×' + comboMult;
       el.appendChild(m);
     }
-    if (slotMult > 1) {
+    if (demandMult !== 1) {
       const m = document.createElement('span');
       m.className = 'slot-mult';
-      m.textContent = '×' + slotMult;
+      m.textContent = '×' + demandMult;
       el.appendChild(m);
     }
   }
 
   function comboPop(index, total, count) {
-    const el = fxAt(index, 'combo-pop', 1150);
-    el.textContent = 'Combo ×' + count + '  +' + total;
+    fxAt(index, 'combo-pop', 1150).textContent = 'Combo ×' + count + '  +' + total;
   }
 
   let bannerTimer = null;
@@ -419,20 +413,39 @@
     return tier >= 2;
   }
 
-  /* ---------- multiplier queue ----------
-     Three goods the market is paying extra for right now. Every move the queue shifts left:
-     the ×5 expires, the others get more valuable, a new one lands on the right. */
+  /* ---------- the demand queue ----------
+     Seats pay ×3, ×2 and ×0 from left to right, and every seat the same good sits in
+     multiplies together: bread on ×3 and ×2 is worth six times, but if it is also on the
+     ×0 seat the whole thing is worth nothing. Coins spent in the shop buy more seats on
+     the left (×4, ×5 …), which both pay more and give the queue more room to ripen. */
+
+  function seatCount() {
+    return Math.min(MAX_SEATS, BASE_MULTS.length + Math.floor(S.spent / SPEND_PER_SEAT));
+  }
+
+  function seatMults() {
+    const extra = seatCount() - BASE_MULTS.length;
+    const out = [];
+    for (let k = extra; k >= 1; k--) out.push(EXTRA_START + k - 1);
+    return out.concat(BASE_MULTS);
+  }
 
   function newSlotEntry() {
+    if (Math.random() < EMPTY_CHANCE) return { empty: true };
     const chain = S.chains[randInt(0, S.chains.length - 1)];
     const min = Math.min(MAX_TIER, crateTier() + 1);
     const max = Math.min(MAX_TIER, Math.max(min, topBoardTier() + 1));
     return { chain: chain, tier: randInt(min, max) };
   }
 
-  function fillSlots() {
-    for (let i = 0; i < S.slots.length; i++) if (!S.slots[i]) S.slots[i] = newSlotEntry();
+  /* keeps the queue as long as the seats the player has paid for */
+  function syncSeats() {
+    const want = seatCount();
+    let grew = false;
+    while (S.slots.length < want) { S.slots.push(newSlotEntry()); grew = true; }
+    while (S.slots.length > want) S.slots.pop();
     renderSlots();
+    return grew;
   }
 
   function cycleSlots() {
@@ -443,16 +456,32 @@
   }
 
   function renderSlots(enterIndex) {
+    const mults = seatMults();
+    while (slotsEl.children.length < S.slots.length) {
+      const el = document.createElement('div');
+      el.className = 'mult-slot';
+      slotsEl.appendChild(el);
+    }
+    while (slotsEl.children.length > S.slots.length) slotsEl.lastChild.remove();
+
     for (let i = 0; i < S.slots.length; i++) {
       const el = slotsEl.children[i];
       const s = S.slots[i];
-      if (!s) { el.innerHTML = '<span class="m-mult">×' + SLOT_MULT[i] + '</span>'; continue; }
-      const info = goodInfo(s.chain, s.tier);
-      el.innerHTML =
-        '<span class="m-tier">' + s.tier + '</span>' +
-        '<img src="' + goodSrc(s.chain, s.tier) + '" alt="' + info.name + '">' +
-        '<span class="m-mult">×' + SLOT_MULT[i] + '</span>';
-      el.title = 'Make a ' + info.name + ' now and the coins are multiplied by ' + SLOT_MULT[i];
+      const mult = mults[i];
+      el.className = 'mult-slot' + (mult === 0 ? ' zero' : '') + (s && s.empty ? ' empty' : '');
+      if (!s || s.empty) {
+        el.innerHTML = '<span class="m-none">—</span><span class="m-mult">×' + mult + '</span>';
+        el.title = 'Nobody is asking for anything on this seat';
+      } else {
+        const info = goodInfo(s.chain, s.tier);
+        el.innerHTML =
+          '<span class="m-tier">' + s.tier + '</span>' +
+          '<img src="' + goodSrc(s.chain, s.tier) + '" alt="' + info.name + '">' +
+          '<span class="m-mult">×' + mult + '</span>';
+        el.title = mult === 0
+          ? 'Making a ' + info.name + ' while it sits here pays nothing'
+          : 'Making a ' + info.name + ' now multiplies the coins by ' + mult;
+      }
       if (enterIndex === i) {
         el.classList.remove('enter');
         void el.offsetWidth;
@@ -461,19 +490,25 @@
     }
   }
 
-  function slotMultiplier(chain, tier) {
-    let best = 1;
+  /* every seat holding this good multiplies in — including the ×0 one */
+  function demandMultiplier(chain, tier) {
+    const mults = seatMults();
+    let product = 1;
+    let matched = false;
     for (let i = 0; i < S.slots.length; i++) {
       const s = S.slots[i];
-      if (s && s.chain === chain && s.tier === tier && SLOT_MULT[i] > best) best = SLOT_MULT[i];
+      if (s && !s.empty && s.chain === chain && s.tier === tier) {
+        product *= mults[i];
+        matched = true;
+      }
     }
-    return best;
+    return matched ? product : 1;
   }
 
   function flashSlots(chain, tier) {
     for (let i = 0; i < S.slots.length; i++) {
       const s = S.slots[i];
-      if (s && s.chain === chain && s.tier === tier) {
+      if (s && !s.empty && s.chain === chain && s.tier === tier) {
         const el = slotsEl.children[i];
         el.classList.remove('hit');
         void el.offsetWidth;
@@ -518,12 +553,11 @@
 
     if (!ready) {
       crateBtn.disabled = true;
-      crateLabel.textContent = 'Restocking…';
+      crateLabel.textContent = 'Restocking… stall ' + Math.round(occupancy() * 100) + '% full';
       return;
     }
     if (S.crate.seal) {
-      const canPlace = emptyCells().length || upgradable().length;
-      crateBtn.disabled = !canPlace;
+      crateBtn.disabled = !(emptyCells().length || upgradable().length);
       crateLabel.textContent = emptyCells().length ? 'Seal — tap to unload' : 'Seal — tap to spend it';
       return;
     }
@@ -539,7 +573,7 @@
   function useCrate() {
     S.crate = null;
     S.cooling = true;
-    const ms = restockMs();
+    const ms = restockMs();                     // read after the board changed: fuller = slower
     crateBtn.style.setProperty('--cd', ms + 'ms');
     crateBtn.classList.remove('cooling');
     void crateBtn.offsetWidth;
@@ -553,8 +587,6 @@
     }, ms);
   }
 
-  /* Tap the crate: the good drops on a random free cell — where it lands is the luck
-     the whole board layout has to cope with. */
   function unloadCrate() {
     if (!S.crate || S.cooling || S.busy) return;
     clearSelection();
@@ -586,7 +618,6 @@
     S.reach = { moves: [], merges: [] };
     for (let i = 0; i < CELLS; i++) cellEls[i].classList.remove('can-move', 'can-merge', 'can-seal');
     itemsEl.querySelectorAll('.target, .target-seal').forEach((el) => el.classList.remove('target', 'target-seal'));
-    ordersEl.querySelectorAll('.can-deliver').forEach((el) => el.classList.remove('can-deliver'));
     hintEl.classList.remove('show');
   }
 
@@ -602,9 +633,6 @@
       const other = S.cells[i];
       if (other) other.el.classList.add(item.seal ? 'target-seal' : 'target');
     });
-    for (let i = 0; i < S.orders.length; i++) {
-      if (orderMatches(i, item)) ordersEl.children[i].classList.add('can-deliver');
-    }
 
     hintEl.innerHTML = '';
     const img = document.createElement('img');
@@ -612,7 +640,7 @@
     img.alt = '';
     hintEl.appendChild(img);
     hintEl.appendChild(document.createTextNode(
-      item.seal ? "Seal — spend it on any good" : goodInfo(item.chain, item.tier).name + ' · ' + moveOf(item.tier).label
+      item.seal ? 'Seal — spend it on any good' : goodInfo(item.chain, item.tier).name + ' · ' + moveOf(item.tier).label
     ));
     hintEl.classList.add('show');
   }
@@ -660,7 +688,6 @@
     endPlayerTurn();
   }
 
-  /* The good travels onto its twin and takes its place, one tier up. */
   async function travelAndAbsorb(mover, targetIndex, step) {
     const target = S.cells[targetIndex];
     const gone = target.el;
@@ -679,24 +706,23 @@
     paintItem(item);
     popItem(item);
     const isNew = noteTier(item.chain, item.tier);
-    const slotMult = slotMultiplier(item.chain, item.tier);
-    if (slotMult > 1) flashSlots(item.chain, item.tier);
+    const demand = demandMultiplier(item.chain, item.tier);
+    if (demand !== 1) flashSlots(item.chain, item.tier);
     const comboMult = Math.min(step, COMBO_CAP);
-    const gain = item.tier * 5 * comboMult * slotMult;
+    const gain = item.tier * 5 * comboMult * demand;
     addCoins(gain);
-    coinPop(item.index, gain, comboMult, slotMult);
-    eggOnMerge(item.tier, slotMult, isNew);
+    coinPop(item.index, gain, comboMult, demand);
+    eggOnMerge(item.tier, demand, isNew);
     return gain;
   }
 
-  /* One player move can set off a whole journey: merge, travel, merge again… */
   async function runCombo(mover, firstTarget, sealUsed) {
     S.busy = true;
     let step = 0;
     let total = 0;
 
     if (sealUsed) {
-      if (sealUsed.el) {                        // a seal that was sitting on the board
+      if (sealUsed.el) {
         S.cells[sealUsed.index] = null;
         sealUsed.index = firstTarget;
         sealUsed.el.classList.add('leaving');
@@ -722,7 +748,7 @@
     playEggQueue();
   }
 
-  /* Every move of the player's own hand shifts the multiplier queue. */
+  /* Every move of the player's own hand shifts the demand queue. */
   function endPlayerTurn() {
     cycleSlots();
     afterBoardChange();
@@ -741,89 +767,6 @@
     persist();
   }
 
-  /* ---------- customer orders ---------- */
-
-  function orderPay(tier, qty) {
-    return Math.round(tier * 20 * qty * (1 + 0.25 * (qty - 1)));
-  }
-
-  function orderMatches(slotIndex, item) {
-    const o = S.orders[slotIndex];
-    return !!o && !item.seal && o.chain === item.chain && o.tier === item.tier;
-  }
-
-  function createOrder(slotIndex) {
-    const pool = S.chains.filter((c) => S.maxTier[c] >= 1);
-    if (!pool.length) return false;
-    const chain = pool[randInt(0, pool.length - 1)];
-    const top = S.maxTier[chain];
-    const tier = randInt(Math.max(1, top - ORDER_RANGE + 1), top);
-    let qty = 1;
-    if (top >= BUNDLE_FROM_TIER) {
-      const roll = Math.random();
-      qty = roll < 0.08 ? 3 : roll < 0.30 ? 2 : 1;
-    }
-    S.orders[slotIndex] = { chain: chain, tier: tier, qty: qty, filled: 0, pay: orderPay(tier, qty) };
-    renderOrders(slotIndex);
-    persist();
-    return true;
-  }
-
-  function deliverOrder(slotIndex) {
-    const o = S.orders[slotIndex];
-    const item = S.selected;
-    if (!o || !item || !orderMatches(slotIndex, item)) return;
-    const index = item.index;
-    clearSelection();
-    removeItem(item);
-    o.filled++;
-    if (o.filled < o.qty) {
-      renderOrders(slotIndex);
-    } else {
-      addCoins(o.pay);
-      coinPop(index, o.pay, 0, 0);
-      eggOnOrder(o.tier, o.qty);
-      S.orders[slotIndex] = null;
-      renderOrders();
-      S.nextOrderAt = Math.min(S.nextOrderAt, Date.now() + 6000);
-      playEggQueue();
-    }
-    endPlayerTurn();
-  }
-
-  function renderOrders(popSlot) {
-    for (let i = 0; i < S.orders.length; i++) {
-      const el = ordersEl.children[i];
-      const o = S.orders[i];
-      if (!o) {
-        el.className = 'order-slot';
-        el.innerHTML = '';
-        el.title = '';
-        continue;
-      }
-      const info = goodInfo(o.chain, o.tier);
-      el.className = 'order-slot filled' + (o.qty > 1 ? ' bundle' : '');
-      el.innerHTML =
-        '<span class="o-tier">' + o.tier + '</span>' +
-        (o.qty > 1 ? '<span class="o-qty">' + o.filled + '/' + o.qty + '</span>' : '') +
-        '<img src="' + goodSrc(o.chain, o.tier) + '" alt="' + info.name + '">' +
-        '<span class="o-pay">+' + o.pay + '</span>';
-      el.title = (o.qty > 1 ? o.qty + '× ' : '') + info.name + ' — pays ' + o.pay;
-      if (popSlot === i) {
-        el.classList.add('pop');
-        setTimeout(() => el.classList.remove('pop'), 400);
-      }
-    }
-  }
-
-  function orderTick() {
-    const now = Date.now();
-    if (now < S.nextOrderAt) return;
-    const slot = S.orders.indexOf(null);
-    if (slot >= 0 && createOrder(slot)) S.nextOrderAt = now + randInt(ORDER_MIN, ORDER_MAX);
-    else S.nextOrderAt = now + 3000;
-  }
-
   /* ---------- shop ---------- */
 
   const SHOP = [
@@ -832,7 +775,7 @@
       icon: 'art/ui/expand.svg',
       name: 'Expand Stall',
       desc: () => (S.expansions < EXPAND_COSTS.length
-        ? 'Unlock the next row of ' + COLS + ' cells.'
+        ? 'Unlock the next row of ' + COLS + ' cells — more room also means faster restocking.'
         : 'The stall is fully expanded.'),
       cost: () => (S.expansions < EXPAND_COSTS.length ? EXPAND_COSTS[S.expansions] : null),
       buy: () => {
@@ -868,7 +811,7 @@
       icon: 'art/ui/faster.svg',
       name: 'Faster Restock',
       desc: () => (S.fasterLevel < FASTER_COSTS.length
-        ? 'Restock the crate in ' + (RESTOCK_MS[S.fasterLevel + 1] / 1000).toFixed(2) + 's instead of ' + (restockMs() / 1000).toFixed(2) + 's.'
+        ? 'Cut the restock wait to ' + Math.round(FASTER_FACTOR[S.fasterLevel + 1] * 100) + '% (now ' + (restockMs() / 1000).toFixed(2) + 's).'
         : 'The crate restocks as fast as it can.'),
       cost: () => (S.fasterLevel < FASTER_COSTS.length ? FASTER_COSTS[S.fasterLevel] : null),
       buy: () => {
@@ -894,7 +837,7 @@
       id: 'chain',
       icon: 'art/goods/log.svg',
       name: 'Craft Goods',
-      desc: () => 'Unlock a second line of goods (logs → crown) with its own orders.',
+      desc: () => 'Unlock a second line of goods (logs → crown), which the demand queue can ask for too.',
       cost: () => (S.chains.indexOf('craft') === -1 ? CHAIN_COST : null),
       buy: () => {
         S.chains.push('craft');
@@ -918,10 +861,14 @@
         if (cost === null || S.coins < cost) return;
         if (entry.enabled && !entry.enabled()) return;
         addCoins(-cost);
-        S.spent += cost;                        // every coin spent here raises N in gif mode
+        const seatsBefore = seatCount();
+        S.spent += cost;                        // every coin spent here buys demand seats
         entry.buy();
+        if (seatCount() > seatsBefore) {
+          syncSeats();
+          showBanner('New demand seat: ×' + seatMults()[0] + '!', 'art/ui/coin.svg');
+        }
         updateShop();
-        renderMissCounter();
         persist();
       });
       entry.row = row;
@@ -957,13 +904,12 @@
   }
 
   /* ---------- easter egg ----------
-     Every merge earns screen time: the tier you just made, times N, times whatever the
-     multiplier queue was paying. Moves that merge nothing pile up in a counter that is
-     cashed in the moment you discover a good you had never made before. */
+     Every merge earns screen time: the tier you just made times whatever the demand queue
+     was paying for it. Moves that merge nothing pile up in a counter, cashed in the moment
+     you make a good you had never made before. */
 
   const EGG_TAPS = 3;
   const EGG_TAP_WINDOW = 600;
-  const COINS_PER_N = 1000;
 
   const EGG = { on: false, pool: [], deck: [], playing: false, misses: 0, queue: [] };
 
@@ -972,8 +918,6 @@
   const eggTime = $('#egg-time');
   const missCounter = $('#miss-counter');
   const missValue = $('#miss-value');
-
-  const eggN = () => 1 + Math.floor(S.spent / COINS_PER_N);
 
   let tapCount = 0;
   let tapTimer = null;
@@ -994,7 +938,7 @@
   function renderMissCounter() {
     if (missCounter.hidden) return;
     missValue.textContent = '+' + EGG.misses;
-    missCounter.title = 'Moves without a merge: +' + EGG.misses + 's on the next new good · N = ' + eggN();
+    missCounter.title = 'Moves without a merge: +' + EGG.misses + 's on the next good you have never made';
   }
 
   function eggOnQuietMove() {
@@ -1006,20 +950,15 @@
     missCounter.classList.add('tick');
   }
 
-  function eggOnMerge(tier, slotMult, isNew) {
+  function eggOnMerge(tier, demandMult, isNew) {
     if (!EGG.on) return;
-    let seconds = tier * eggN() * slotMult;
+    let seconds = tier * demandMult;
     if (isNew) {
       seconds += EGG.misses;
       EGG.misses = 0;
       renderMissCounter();
     }
-    EGG.queue.push(seconds);
-  }
-
-  function eggOnOrder(tier, qty) {
-    if (!EGG.on) return;
-    EGG.queue.push(tier * qty * eggN());
+    if (seconds > 0) EGG.queue.push(seconds);
   }
 
   function pickZip() {
@@ -1112,7 +1051,6 @@
     return EGG.deck.pop();
   }
 
-  /* A combo can earn several gifs; they play one after the other, then the game is back. */
   async function playEggQueue() {
     if (!EGG.on || EGG.playing) return;
     if (!EGG.pool.length) { EGG.queue.length = 0; return; }
@@ -1148,11 +1086,6 @@
   });
   boardEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  ordersEl.addEventListener('click', (e) => {
-    const slot = e.target.closest ? e.target.closest('.order-slot') : null;
-    if (slot && slot.classList.contains('can-deliver')) deliverOrder(Number(slot.dataset.slot));
-  });
-
   crateBtn.addEventListener('click', unloadCrate);
   shopBtn.addEventListener('click', () => toggleShop(shopEl.classList.contains('hidden')));
   $('#shop-close').addEventListener('click', () => toggleShop(false));
@@ -1170,19 +1103,17 @@
   sizeBoard();
   restore();
   buildShop();
-  renderOrders();
-  fillSlots();
+  syncSeats();
   restockCrate();
   renderCrate();
-  S.nextOrderAt = Date.now() + FIRST_ORDER;
-  setInterval(orderTick, 1000);
 
   if (location.search.indexOf('debug') !== -1) {
     window.__mm = {
       S: S, makeItem: makeItem, addCoins: addCoins, reachable: reachable, runCombo: runCombo,
       selectItem: selectItem, tapCell: tapCell, unloadCrate: unloadCrate, restockCrate: restockCrate,
-      renderOrders: renderOrders, renderSlots: renderSlots, cycleSlots: cycleSlots, fillSlots: fillSlots,
-      EGG: EGG, loadEggZip: loadZip, drawGif: drawGif, playEggQueue: playEggQueue, eggN: eggN
+      renderSlots: renderSlots, cycleSlots: cycleSlots, syncSeats: syncSeats, seatMults: seatMults,
+      demandMultiplier: demandMultiplier, restockMs: restockMs, occupancy: occupancy,
+      EGG: EGG, loadEggZip: loadZip, drawGif: drawGif, playEggQueue: playEggQueue
     };
   }
 })();

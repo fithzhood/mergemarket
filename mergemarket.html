@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#8a5a2b">
   <title>Merge Market</title>
   <link rel="icon" href="art/goods/bread.svg">
-  <link rel="stylesheet" href="mergemarket.css?v=4">
+  <link rel="stylesheet" href="mergemarket.css?v=5">
 </head>
 <body>
 
@@ -16,20 +16,11 @@
     <div id="coins" title="Coins">
       <img src="art/ui/coin.svg" alt="coins"><span id="coin-value">0</span>
     </div>
-    <div id="slots">
-      <div class="mult-slot" data-slot="0"><span class="m-mult">×5</span></div>
-      <div class="mult-slot" data-slot="1"><span class="m-mult">×3</span></div>
-      <div class="mult-slot" data-slot="2"><span class="m-mult">×2</span></div>
-    </div>
+    <span id="demand-title">Today's demand</span>
   </header>
 
-  <div id="orderbar">
-    <span id="order-title">Orders</span>
-    <div id="orders">
-      <div class="order-slot" data-slot="0"></div>
-      <div class="order-slot" data-slot="1"></div>
-      <div class="order-slot" data-slot="2"></div>
-    </div>
+  <div id="slotbar">
+    <div id="slots"></div>
   </div>
 
   <main id="stage">
@@ -71,7 +62,7 @@
   <div id="egg-bar" class="hidden"></div>
   <div id="egg-stage"><span id="egg-time"></span></div>
 
-  <script src="mergemarket-data.js?v=4"></script>
-  <script src="mergemarket.js?v=4"></script>
+  <script src="mergemarket-data.js?v=5"></script>
+  <script src="mergemarket.js?v=5"></script>
 </body>
 </html>

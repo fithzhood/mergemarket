@@ -111,18 +111,36 @@ img { display: block; -webkit-user-drag: none; user-select: none; }
 @keyframes coinBump { 50% { transform: scale(1.12); } }
 #coins img { width: 17px; height: 17px; }
 
-#slots {
+#demand-title {
   flex: 1;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: rgba(255, 240, 220, .75);
+}
+
+/* the demand queue lives on its own row so it can grow past three slots */
+#slotbar {
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, .12);
+  border-bottom: 2px solid var(--edge);
+  z-index: 4;
+}
+
+#slots {
   display: flex;
-  gap: 6px;
-  justify-content: flex-end;
+  gap: 5px;
+  justify-content: center;
 }
 
 .mult-slot {
   position: relative;
-  width: 50px;
-  height: 50px;
-  border-radius: 12px;
+  flex: 0 1 46px;
+  height: 46px;
+  border-radius: 11px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -134,9 +152,9 @@ img { display: block; -webkit-user-drag: none; user-select: none; }
   border-image: var(--panel-img) 14 fill / 7px / 0 stretch;
   transition: transform .18s ease, box-shadow .18s ease;
 }
-body.egg .mult-slot { border: 2px solid var(--edge); border-radius: 12px; }
+body.egg .mult-slot { border: 2px solid var(--edge); border-radius: 11px; }
 
-.mult-slot img { width: 22px; height: 22px; }
+.mult-slot img { width: 20px; height: 20px; }
 .mult-slot .m-mult {
   font-size: 11px;
   font-weight: 800;
@@ -145,12 +163,31 @@ body.egg .mult-slot { border: 2px solid var(--edge); border-radius: 12px; }
 }
 body.egg .mult-slot .m-mult { color: var(--accent); }
 
+/* the ×0 seat: making that good right now is worth nothing */
+.mult-slot.zero { filter: grayscale(.55); }
+.mult-slot.zero .m-mult { color: #8d2f2f; }
+.mult-slot.zero::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px rgba(141, 47, 47, .55);
+}
+
+.mult-slot.empty { opacity: .55; }
+.mult-slot .m-none {
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--text-soft);
+}
+
 .mult-slot .m-tier {
   position: absolute;
-  top: -6px;
-  left: -6px;
-  width: 17px;
-  height: 17px;
+  top: -5px;
+  left: -5px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--edge);
   color: #ffe9c4;
@@ -169,101 +206,6 @@ body.egg .mult-slot .m-mult { color: var(--accent); }
   40% { transform: scale(1.22); box-shadow: 0 0 16px var(--glow); }
   100% { transform: scale(1); }
 }
-
-/* ---------- order bar ---------- */
-
-#orderbar {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  background: rgba(0, 0, 0, .12);
-  border-bottom: 2px solid var(--edge);
-  z-index: 4;
-}
-
-#order-title {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--text-soft);
-}
-
-#orders {
-  flex: 1;
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-
-.order-slot {
-  position: relative;
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: rgba(255, 250, 240, .18);
-  border: 2px dashed rgba(120, 90, 50, .4);
-  color: var(--text);
-  transition: transform .15s ease, box-shadow .15s ease;
-}
-body.egg .order-slot { border-color: rgba(255, 220, 200, .3); }
-
-.order-slot.filled {
-  background: var(--panel);
-  color: var(--panel-text);
-  border: 2px solid var(--edge);
-}
-
-.order-slot.can-deliver {
-  cursor: pointer;
-  transform: scale(1.1);
-  box-shadow: 0 0 0 3px #ffe08a, 0 0 14px var(--glow);
-}
-
-.order-slot img { width: 20px; height: 20px; }
-.order-slot .o-pay { font-size: 8px; font-weight: 700; color: #a5761f; }
-body.egg .order-slot .o-pay { color: var(--accent); }
-
-.order-slot .o-tier {
-  position: absolute;
-  top: -5px;
-  left: -5px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--edge);
-  color: #ffe9c4;
-  font-size: 9px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.order-slot .o-qty {
-  position: absolute;
-  top: -5px;
-  right: -6px;
-  min-width: 21px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #b8452a;
-  color: #fff2dd;
-  font-size: 9px;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.order-slot.pop { animation: slotEnter .35s ease; }
 
 /* ---------- board ---------- */
 
@@ -789,17 +731,16 @@ body.capacitor #topbar { padding-top: calc(max(env(safe-area-inset-top, 0px), 24
 
 /* wide screens: keep the controls stall-sized instead of stretching edge to edge */
 @media (min-width: 560px) {
-  #topbar, #bottombar, #orderbar { justify-content: center; }
-  #coins, #order-title { margin-right: auto; }
-  #slots, #orders { flex: 0 0 auto; }
+  #topbar, #bottombar { justify-content: center; }
+  #coins { margin-right: auto; }
   #crate-btn { flex: 0 1 380px; }
+  .mult-slot { flex: 0 0 52px; height: 52px; }
 }
 
 /* narrow phones */
 @media (max-width: 360px) {
-  .mult-slot { width: 44px; height: 44px; }
-  .mult-slot img { width: 19px; height: 19px; }
-  .order-slot { width: 38px; height: 38px; }
-  .order-slot img { width: 17px; height: 17px; }
+  .mult-slot { flex: 0 1 42px; height: 42px; }
+  .mult-slot img { width: 17px; height: 17px; }
+  .mult-slot .m-mult { font-size: 10px; }
   #coins { min-width: 76px; font-size: 15px; padding: 6px 9px; }
 }
